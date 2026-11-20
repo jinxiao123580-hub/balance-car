@@ -1,5 +1,7 @@
 #include "control/motor.h"
 
+#include "control/cascade.h"  // positionLoopActive()：MIN_HZ 只在运动控制 v2 激活时生效
+
 namespace control {
 
 // ============================================================
@@ -376,6 +378,19 @@ void setMotor2(float commandHz) {
 void mixMotors(float turnOffsetHz) {
   float motor1Command = finalBalanceOutput + turnOffsetHz;
   float motor2Command = finalBalanceOutput - turnOffsetHz;
+  // ---- 输出最小速度（运动控制 v2 补丁 A，仿 kairobyte MIN_SPEED）----
+  // 步进 + 静摩擦：算出来的电机命令只要不为 0，就至少给 ±MIN_HZ，让低速指令变成
+  // "连续爬行"而不是"抖一下就停"。只在 v2 激活（X>0.0001）时生效；X=0 时整段跳过，
+  // 保证旧路径与 2026-11-20 之前的输出逐表达式一致。
+  // 注意：MIN_HZ 落在"电机命令"而不是目标角上，所以不影响直立 PD/权限/遥测口径。
+  if (positionLoopActive()) {
+    if (motor1Command != 0.0f && fabsf(motor1Command) < MIN_HZ) {
+      motor1Command = (motor1Command > 0.0f ? MIN_HZ : - MIN_HZ);
+    }
+    if (motor2Command != 0.0f && fabsf(motor2Command) < MIN_HZ) {
+      motor2Command = (motor2Command > 0.0f ? MIN_HZ : - MIN_HZ);
+    }
+  }
   setMotor1(motor1Command);
   setMotor2(motor2Command);
 }

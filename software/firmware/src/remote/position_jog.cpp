@@ -65,7 +65,12 @@ void positionJogTick(bool & jogPositionControl) {
 //   0.02 (count/50ms)/count、Y=0.30 count/50ms ≈0.56mm/s、M=12 count ≈1.1mm。
 // 边界：点动接管时整段跳过；positionHoldSuspended 时输出 0；速度输出再经 positionSpeedReference 限斜率。
 void positionHold100(bool jogPositionControl) {
-  bool positionHoldEnabled = positionKp > 0.000001f;
+  // ⚠️ 与运动控制 v2 的分工（2026-11-20，谁负责什么）：
+  //   位置控制已经上移到 control::outerLoop（位置斜坡 rampTargetCount + 位置环 X/Y/M）。
+  //   remote 这一层只保留"点动调度 / 驻车目标快照"状态维护。v2 激活（X>0.0001）时必须
+  //   禁用本驻车 hold：否则它会和 control 的位置环同时写 targetForwardSpeed，两套位置环打架。
+  //   X=0（旧路径）时恢复本 hold，保证与 2026-11-20 之前的行为一致。
+  bool positionHoldEnabled = (positionKp > 0.000001f) && !control::positionLoopActive();
   // 点动接管时整段不执行（避免两套位置控制同时改 targetForwardSpeed）。
   if (!jogPositionControl) {
     // 上升沿（X 由关到开）：以当前位置为目标（不然会把"开机以来的位移"当成误差去追，猛冲）。

@@ -1,5 +1,7 @@
 #include "control/balance.h"
 
+#include "control/cascade.h"  // clearMotionIntegrator()：故障/保护路径清速度积分与位置参考
+
 // ============================================================
 // 全局状态定义（core/state.h 的 extern 在此落地，必须在全局作用域）
 // 以下声明全部从 main.cpp 原样搬出，初始值未改。
@@ -254,6 +256,9 @@ void clearOutputDiagnostics() {
   reversalSoftTicksRemaining = 0;
   balanceAccelDivider = 0;
   lastFinalBalanceOutput = 0.0f;
+  // 运动控制 v2：速度积分清零 + 位置斜坡目标锁到当前实际位置。
+  // 三条保护路径（IMU 失效 / 倒地 / 掉拍）都经本函数，因此在这里统一清，后面不会用旧账推车。
+  clearMotionIntegrator();
 }
 
 }  // namespace control

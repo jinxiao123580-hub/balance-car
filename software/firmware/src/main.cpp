@@ -420,6 +420,9 @@ void loop() {
     positionZeroCount1 = resetCount1;
     positionZeroCount2 = resetCount2;
     vehiclePosition = 0.0f;
+    // 运动控制 v2：位置斜坡目标跟着归零（上面 clearControlOutputDiagnostics() 里
+    // clearMotionIntegrator() 把它锁到了"归零前"的 vehiclePosition，这里必须再同步一次）。
+    rampTargetCount = 0.0f;
     positionError = 0.0f;
     positionSpeedTarget = 0.0f;
     positionHoldWasEnabled = false;

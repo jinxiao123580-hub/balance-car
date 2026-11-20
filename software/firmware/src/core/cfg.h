@@ -187,6 +187,24 @@ const uint32_t CONTROL_PERIOD_US = 2500;
 //   IMU→速度预测、转向环微分。与 CONTROL_PERIOD_US 必须同步改。
 const float CONTROL_DT = 0.0025f;
 
+// ============================================================
+// 运动控制 v2（2026-11-20）：SP → 位置斜坡 → 位置环 → 速度 PI → 倾角。
+// 这三个是编译期常量，**不进 22 项参数表**（避免动 FORMAT_VERSION/闪存记录）。
+// ============================================================
+// 位置斜坡步长比例 ｜ 无量纲 ｜ 0.2 = 10ms/50ms ｜ 100Hz 外环每拍把 speedCmd[count/50ms]
+//   折算成位置增量[count]：targetPos += speedCmd*0.2；SP=30 → 6 count/10ms = 600 count/s
+//   （按 1 count/50ms=1.85mm/s 即 ≈55.5mm/s）。读：control::outerLoop（v2 路径）@100Hz。
+const float MOTION_RAMP_DT_RATIO = 0.2f;
+// 位置误差钳位 ｜ 单位 平均编码器 count ｜ 60（≈5.5mm）｜ 防位置环被大误差一次性拽飞。
+//   注意：纯 P 位置环的最大速度指令 = X*POS_ERR_CLAMP（默认 0.02*60=1.2 count/50ms≈2.2mm/s），
+//   想要更高巡航速度需同时抬高 X 或本值。读：control::outerLoop @100Hz。
+const float POS_ERR_CLAMP = 60.0f;
+// 输出最小 STEP 频率 ｜ 单位 Hz ｜ 60 ｜ 静摩擦补偿（仿 kairobyte MIN_SPEED）：电机命令非零
+//   就至少给 ±MIN_HZ，让低速指令变成连续爬行而不是"抖一下就停"。只在运动控制 v2 激活
+//   （X>0.0001）时生效；过大→低速抖动/爬行停不下来，实测从 30Hz 起逐级加。
+//   读：control::mixMotors @400Hz。
+const float MIN_HZ = 60.0f;
+
 // SDO接地使用主地址0x68；若模块SDO拉高，应改为BMI2_I2C_SEC_ADDR(0x69)。
 // BMI270 I2C 地址 ｜ 7bit 地址 ｜ BMI2_I2C_PRIM_ADDR=0x68（SDO 脚接地）。
 const uint8_t BMI270_ADDRESS = BMI2_I2C_PRIM_ADDR;

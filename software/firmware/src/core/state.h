@@ -86,29 +86,35 @@ extern float MAX_TARGET_FORWARD_SPEED;
 // speedLoopDirection：速度误差→角度修正的符号 ｜ 无量纲 ±1 ｜ 当前 -1（2026-09-02 架空实测定反后翻号）｜
 //   写：无（常量）｜ 读：outerLoop、remote 点动方向 ｜ 100Hz。
 extern int speedLoopDirection;
-// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 -0.10（-0.02 太小：SP=8 只给
-//   0.16° 低于破粘 0.5~0.7°；>=0.20 会猛冲撞翻）｜ 写：panel K/SV/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
+// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 -0.03（v2：让线性区覆盖
+//   满速 N/|K|≈67 count/50ms；历史 -0.10 是旧"误差直接变倾角"结构的稳定边界）｜
+//   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
 extern float speedKp;
-// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（当前纯 P 验证）｜
+// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 -0.30（幅值 0.30，
+//   符号与 speedKp 相同：本代码 P/I/D 相加后统一乘 speedLoopDirection(-1)，正号会反向）｜
 //   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
 extern float speedKi;
 // speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜
 //   读：outerLoop ｜ 100Hz。
 extern float speedKd;
-// MAX_SPEED_ANGLE：速度修正目标角硬限幅（面板 N）｜ 单位 deg ｜ 默认 0.8（N=2.0 会反向拽 2° 翻车，
-//   0.8 是稳定边界）｜ 写：panel N/LOAD/DEF ｜ 读：outerLoop 钳位 ｜ 100Hz。
+// MAX_SPEED_ANGLE：速度修正目标角硬限幅（面板 N）｜ 单位 deg ｜ 默认 2.0（v2：配合 K=-0.03
+//   恢复成"安全限幅"而非工作限幅；饱和点 |speedError|>=N/|K|=67 count/50ms）｜
+//   写：panel N/LOAD/DEF ｜ 读：outerLoop 钳位 ｜ 100Hz。
 extern float MAX_SPEED_ANGLE;
 // SPEED_INTEGRAL_LIMIT：速度积分累积上限（面板 W）｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
 //   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选积分钳位 ｜ 100Hz。
 extern float SPEED_INTEGRAL_LIMIT;
-// positionKp：位置 P 外环增益（面板 X）｜ 单位 (count/50ms)/count ｜ 默认 0.02（实测安全；原 5.0 会把静止
-//   漂移放大到 230counts/s）｜ 写：panel X/LOAD/DEF ｜ 读：remote 位置保持/运动计划 ｜ 100Hz。
+// positionKp：位置 P 外环增益（面板 X）＝运动控制 v2 的总开关 ｜ 单位 (count/50ms)/count ｜
+//   默认 0.02 ｜ X>0.0001 走 v2（位置斜坡+位置环），X=0 回退旧行为｜
+//   写：panel X/LOAD/DEF ｜ 读：control::outerLoop（v2 位置环）、remote 运动计划 ｜ 100Hz。
 extern float positionKp;
-// MAX_POSITION_RETURN_SPEED：位置环目标回位速度限幅（面板 Y）｜ 单位 count/50ms ｜ 默认 0.30（≈0.56mm/s）｜
-//   写：panel Y/LOAD/DEF ｜ 读：remote 位置保持/运动计划 ｜ 100Hz。
+// MAX_POSITION_RETURN_SPEED：位置环输出（目标速度）限幅（面板 Y）｜ 单位 count/50ms ｜
+//   默认 2.0（≈3.7mm/s；旧 0.30≈0.56mm/s 太小）｜ 写：panel Y/LOAD/DEF ｜
+//   读：control::outerLoop（v2 位置环）、remote 运动计划 ｜ 100Hz。
 extern float MAX_POSITION_RETURN_SPEED;
-// POSITION_DEADBAND_COUNT：位置死区（面板 M）｜ 单位 平均编码器 count ｜ 默认 12（≈1.11mm）｜
-//   写：panel M/LOAD/DEF ｜ 读：remote 位置保持/运动计划 ｜ 100Hz。
+// POSITION_DEADBAND_COUNT：位置死区（面板 M）｜ 单位 平均编码器 count ｜ 默认 2（≈0.19mm；
+//   旧 12≈1.11mm 会让 v2 位置环起步迟钝）｜ 写：panel M/LOAD/DEF ｜
+//   读：control::outerLoop（v2 位置环，连续扣除）、remote 运动计划 ｜ 100Hz。
 extern float POSITION_DEADBAND_COUNT;
 // turnKp：转向环 P 增益（面板 T）｜ 单位 Hz/deg ｜ 默认 0（转向环当前关闭）｜ 写：panel T/LOAD/DEF ｜
 //   读：remote::updateTurn ｜ 400Hz。
@@ -125,7 +131,8 @@ extern float speedCmd;
 // targetTurnRate：转向目标角速度 ｜ 单位 deg/s ｜ 当前恒 0（无写入者，转向环只保留结构）｜
 //   写：无 ｜ 读：updateTurn ｜ 400Hz。
 extern float targetTurnRate;
-// speedError：速度环误差 = targetForwardSpeed - vehicleSpeed ｜ 单位 count/50ms ｜
+// speedError：速度环误差 = 速度目标 - vehicleSpeed ｜ 单位 count/50ms ｜
+//   速度目标 = v2 的位置环输出 velCmd（X>0）或 targetForwardSpeed（X=0 旧路径）｜
 //   写：outerLoop、故障清零 ｜ 读：outerLoop(P/D)、遥测第34列 ｜ 100Hz。
 extern float speedError;
 // speedPContribution：速度 P 项 = speedKp*speedError ｜ 单位 deg ｜ 写：outerLoop ｜
@@ -259,9 +266,14 @@ extern float targetVehiclePosition;
 //   写：remote 点动/位置保持、main 故障清零、clearOutputDiagnostics ｜ 读：位置 P 外环、遥测第23列 ｜
 //   400Hz 更新 / 100Hz 使用。
 extern float positionError;
-// positionSpeedTarget：位置环生成的目标速度 ｜ 单位 count/50ms ｜ 写：remote 位置保持/运动计划、
-//   outerLoop(点动)、故障清零 ｜ 读：遥测第11列、remote/main ｜ 100Hz。
+// positionSpeedTarget：位置环参与后的目标速度 ｜ 单位 count/50ms ｜ 写：remote 位置保持/运动计划、
+//   outerLoop（v2：speedCmd+trim；X=0 旧路径）、故障清零 ｜ 读：遥测第11列、remote/main ｜ 100Hz。
 extern float positionSpeedTarget;
+// rampTargetCount：运动控制 v2 的位置斜坡目标 ｜ 单位 平均编码器 count ｜
+//   v2 路径下每 100Hz 累加 speedCmd*MOTION_RAMP_DT_RATIO；SP=0 时锁到 vehiclePosition（不许回位拉扯）｜
+//   写：outerLoop（v2 路径）、clearMotionIntegrator()（故障/保护路径 = vehiclePosition）｜
+//   读：outerLoop 位置环 @100Hz。
+extern float rampTargetCount;
 // positionHoldWasEnabled：位置保持上一拍是否启用（上升沿触发捕获目标）｜ bool ｜ 写：remote 位置保持、
 //   面板 X/点动 ｜ 读：remote/遥测 manualControlMode ｜ 400Hz/100Hz。
 extern bool positionHoldWasEnabled;

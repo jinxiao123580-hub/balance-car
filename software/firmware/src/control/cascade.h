@@ -13,12 +13,19 @@
 
 namespace control {
 
-// 100Hz 速度 PI（原 updateOuterLoop 的后半段，逐行搬入）。
-// jogPositionControl / jogAngleControl 来自 remote::tick100() 的调度标志（原局部变量）。
-// outerLoop：100Hz 速度串级外环（无返回）。参数：jogPositionControl/jogAngleControl=远控点动调度标志；
-//   motionWasBusy=^ 运动接管标志（真则清 SP）；manualPitchBusy=手动俯仰忙；jogLeanOffset=jog 倾角 deg。
-//   调用：main.cpp 每 4 个 400Hz 拍一次（100Hz），在 remote::tick100() 之后。
-//   输出：targetForwardSpeed/速度误差/各项贡献/speedAngleUnclamped/Limited/speedAngleCorrection。
+// 运动控制 v2 总开关（2026-11-20）：positionKp(X) > 0.0001f → 位置斜坡+位置环+速度 PI；
+// 否则回退 2026-11-20 之前的旧路径（targetForwardSpeed = speedCmd）。运行时切换，不用重烧。
+// 读：outerLoop（分支）、mixMotors（MIN_HZ 是否生效）、remote 驻车 hold（v2 时禁用）。
+bool positionLoopActive();
+
+// outerLoop：100Hz 串级外环（无返回）。
+// v2（X>0.0001）：speedCmd → 位置斜坡 rampTargetCount → 位置环(trim=X*posErr, ±Y)
+//   → velCmd = speedCmd + trim（前馈）→ clamp ±MS → 速度 PI(K/I/D) → N 限幅 → slew。
+// X=0（旧路径）：velCmd = targetForwardSpeed（= speedCmd，或 remote 位置保持/运动计划给出的值）。
+// 参数：jogPositionControl/jogAngleControl=远控点动调度标志；motionWasBusy=^ 运动接管标志（真则清 SP）；
+//   manualPitchBusy=手动俯仰忙；jogLeanOffset=jog 倾角 deg。
+// 调用：main.cpp 每 4 个 400Hz 拍一次（100Hz），在 remote::tick100() 之后。
+// 输出：positionSpeedTarget/targetForwardSpeed/速度误差/各项贡献/N 限幅量/speedAngleCorrection。
 void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy,
                bool manualPitchBusy, float jogLeanOffset);
 
@@ -33,5 +40,10 @@ void updateAuthority(float normalAuthority, float leanOffset);
 // clearSpeedLoopForMotionBypass：^ 运动驱动接管时清零速度环历史（无参/无返回）｜
 //   调用：remote::motionDriveTick（100Hz 入口）｜ 清误差/积分/各贡献/修正角，避免接管瞬间跳变。
 void clearSpeedLoopForMotionBypass();
+
+// 故障/保护路径（IMU 失效 / 倒地 / 掉拍）清运动积分与位置参考（无参/无返回）。
+// clearMotionIntegrator：速度积分清零 + 位置斜坡目标锁到当前实际位置 vehiclePosition。
+//   调用：control::clearOutputDiagnostics()（三条保护路径共用）｜ 事件触发。
+void clearMotionIntegrator();
 
 }  // namespace control
