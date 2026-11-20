@@ -90,8 +90,9 @@ extern int speedLoopDirection;
 //   满速 N/|K|≈67 count/50ms；历史 -0.10 是旧"误差直接变倾角"结构的稳定边界）｜
 //   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
 extern float speedKp;
-// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 -0.30（幅值 0.30，
-//   符号与 speedKp 相同：本代码 P/I/D 相加后统一乘 speedLoopDirection(-1)，正号会反向）｜
+// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 +0.30（SPEC 值，正号）｜
+//   注意：P/I/D 相加后统一乘 speedLoopDirection(-1)，而 speedKp 为负，故 outerLoop 内 I 项取负号
+//   （speedIContribution = -speedKi*speedIntegral）以与 P 同向；面板/参数表仍显示 +0.30 ｜
 //   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
 extern float speedKi;
 // speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜

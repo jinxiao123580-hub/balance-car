@@ -24,9 +24,12 @@ float speedKp = - 0.03f;  // v2：K 缩小让线性区覆盖满速（N/|K| = 2.0
 // 上限：≥0.20 会猛冲撞翻（SV 0.20/0.30 实测 −47.9/−11.9mm/s）。
 // speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 -0.30（v2，符号与 K 同）｜
 //   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
-float speedKi = - 0.30f;  // v2：启用速度环积分（幅值按 SPEC=0.30），带条件积分/抗饱和。
-//   ⚠️ 符号：本代码里 P/I/D 三项先相加再统一乘 speedLoopDirection(-1)，所以 I 必须与 K 同号；
-//   K=-0.03、I=-0.30 才同向（I 与 P 方向一致）；I=+0.30 会与 P 反向 → 积分把车往反方向推（仿真已复现发散）。
+float speedKi = 0.30f;  // v2：启用速度环积分（面板 I 保持 SPEC 的正号 0.30），带条件积分/抗饱和。
+//   ⚠️ 符号约定（SPEC 没写清，这里按"参数正号 + 代码内取负"处理）：
+//   本代码把 P/I/D 三项相加后**统一乘 speedLoopDirection(-1)**，而 speedKp 是负号（实车确认方向）。
+//   若直接 I_term = speedKi*∫err（正号参与相加），它与 P 反向 → 积分把车往反方向推（host 仿真已复现发散）。
+//   所以下面合成时写成 speedIContribution = -speedKi*speedIntegral，保证 I 与 P 同向；
+//   面板 I=+0.30 即 SPEC 值，用户按 SPEC 输入 `I 0.30` 就是对的。
 // speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
 //   注意不要与直立环 balanceKd 混淆：本值作用在 speedErrorDotFilt 上，单位差一个时间量纲。
 float speedKd = 0.0f;
@@ -127,7 +130,7 @@ float speedError = 0.0f;
 // speedPContribution：速度 P 项 = speedKp*speedError ｜ 单位 deg（已含 K 的量纲）｜ 写：outerLoop ｜
 //   读：outerLoop 合成、遥测第35列 ｜ 100Hz。
 float speedPContribution = 0.0f;
-// speedIContribution：速度 I 项 = speedKi*speedIntegral ｜ 单位 deg ｜ 写：outerLoop ｜
+// speedIContribution：速度 I 项 = -speedKi*speedIntegral（负号见 speedKi 注释）｜ 单位 deg ｜ 写：outerLoop ｜
 //   读：outerLoop 合成、遥测第36列 ｜ 100Hz。
 float speedIContribution = 0.0f;
 // speedAngleUnclamped：N 限幅前的目标角修正 = speedLoopDirection*(P+I+D)+jogLeanOffset ｜ 单位 deg。
@@ -316,13 +319,14 @@ void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy
     float candidateIntegral = speedIntegral + speedError * 0.01f;
     if (candidateIntegral > SPEED_INTEGRAL_LIMIT) candidateIntegral = SPEED_INTEGRAL_LIMIT;
     else if (candidateIntegral < - SPEED_INTEGRAL_LIMIT) candidateIntegral = - SPEED_INTEGRAL_LIMIT;
-    float currentUnclamped = speedLoopDirection * (speedPContribution + speedKi * speedIntegral + speedDContribution);
-    float candidateUnclamped = speedLoopDirection * (speedPContribution + speedKi * candidateIntegral + speedDContribution);
+    // I 项取负号与 speedKp 同向（见 speedKi 处符号说明）；下方 speedIContribution 同式。
+    float currentUnclamped = speedLoopDirection * (speedPContribution - speedKi * speedIntegral + speedDContribution);
+    float candidateUnclamped = speedLoopDirection * (speedPContribution - speedKi * candidateIntegral + speedDContribution);
     if (fabsf(candidateUnclamped) <= MAX_SPEED_ANGLE || fabsf(candidateUnclamped) < fabsf(currentUnclamped)) {
       speedIntegral = candidateIntegral;
     }
   }
-  speedIContribution = speedKi * speedIntegral;
+  speedIContribution = - speedKi * speedIntegral;  // 负号：与 speedKp 同向（统一乘 dir=-1 的约定）
   // Manual forward/reverse uses the operator target with P/D only; no hidden I trim.
   // 量纲逐项：P=speedKp[deg/(count/50ms)]×err[count/50ms]→deg；I=speedKi[deg/((count/50ms)·s)]×integral→deg；
   //   D=speedKd[deg·s/(count/50ms)]×dot[(count/50ms)/s]→deg；dir[±1] 只翻符号；jogLeanOffset 直接加在限幅前。

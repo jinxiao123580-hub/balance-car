@@ -32,7 +32,7 @@ const float MIN_HZ               = 60.0f;  // 输出最小 STEP 频率 [Hz]（�
 | 变量 | 旧 | 新 |
 |---|---:|---:|
 | `speedKp`（K） | -0.10 | **-0.03** |
-| `speedKi`（I） | 0.0 | **-0.30**（见 §4 符号说明） |
+| `speedKi`（I） | 0.0 | **0.30**（正号 = SPEC 值；代码内 I 项取负，见 §4） |
 | `MAX_SPEED_ANGLE`（N） | 0.8 | **2.0** |
 | `positionKp`（X） | 0.02 | 0.02（v2 总开关，X>0.0001 生效） |
 | `MAX_POSITION_RETURN_SPEED`（Y） | 0.30 | **2.0** |
@@ -169,20 +169,28 @@ X 0
 
 ---
 
-## 4. ⚠️ 实现中发现的 SPEC 符号问题（已按代码约定修正，请复核）
+## 4. ⚠️ 实现中发现的 SPEC 符号问题（已按"参数正号 + 代码内取负"处理，请复核）
 
 SPEC §3 写 `I=0.30`，但本代码里 P/I/D 三项**先相加、再统一乘 `speedLoopDirection(-1)`**：
-```
+```c
 speedAngleUnclamped = speedLoopDirection * (speedPContribution + speedIContribution + speedDContribution) + jogLeanOffset;
 ```
-而 `speedKp=-0.03`（负号是实车确认的正确方向）。要让积分与 P **同向**，`speedKi` 必须同样为负：
-`I_term = speedKi*∫err`，`∫err` 与 `err` 同号 ⇒ 只有 `speedKi<0`，`dir*I_term` 才与 `dir*P_term` 同向。
+而 `speedKp=-0.03`（负号是实车确认的正确方向）。若按字面写 `speedIContribution = speedKi*speedIntegral`（I 正号参与相加），
+积分项与 P 项**反向**：误差为正时 P 想往前推、I 想往后拉 → 极限环/发散。
 
-- 已实现：**`speedKi = -0.30f`（幅值按 SPEC 0.30，符号按本代码约定）**，并在变量注释里写明原因。
-- 若强行用 `+0.30`：积分与 P 反向。host 仿真（100Hz 全链路 + 一阶车体模型）复现：`SP=8/16/30` 全部发散到反向饱和（-135mm/s 级）；改为 -0.30 后收敛（见 §6 仿真表）。
-- 若你坚持参数表可见值为 `+0.30`（例如为了面板显示），等价改法是：`speedIContribution = -speedKi * speedIntegral`，但会牵动抗饱和里 `candidateUnclamped` 的两处算式，改动面更大，建议不做。
+host 仿真（100Hz 全链路 + 一阶车体模型）验证：
+| 实现 | SP=8 | SP=16 | SP=30 |
+|---|---|---|---|
+| `I=+0.30` 正号直接相加 | 发散（−135mm/s 反向饱和） | 发散（−133mm/s） | 发散（−136mm/s） |
+| `I` 与 `K` 同向（本实现） | 15.4mm/s 收敛 | 27.4mm/s 收敛 | 50.1mm/s 收敛 |
 
----
+**最终实现（两全）**：
+- 参数/面板保持 **`I = +0.30`**（SPEC 值，用户按 SPEC 输入 `I 0.30` 就是对的，PAR 回显也是 0.30）；
+- 代码内 I 项取负以与 P 同向：`speedIContribution = -speedKi * speedIntegral`；
+  抗饱和里两处 `candidateUnclamped/currentUnclamped` 同步用 `- speedKi * ...`（三处一致，已核对）。
+- 注释里写清"负号原因"，避免后来者又改回正号。
+
+（等价替代：把默认值改成 `I=-0.30`、公式保持 `speedKi*∫err`；但那样用户在面板按 SPEC 输入 0.30 会炸，故不采用。）
 
 ## 5. 保护路径核对
 
@@ -206,7 +214,7 @@ speedAngleUnclamped = speedLoopDirection * (speedPContribution + speedIContribut
 3. 记录 `?` 与 G/D 帧基线。
 
 **第 1 步：v2 首次上电（原地，不落地）**
-1. `X 0.02`（恢复 v2；其余默认已生效：`Y=2 M=2 K=-0.03 I=-0.3 N=2`）。
+1. `X 0.02`（恢复 v2；其余默认已生效：`Y=2 M=2 K=-0.03 I=0.30 N=2`）。
 2. 架空测试 `SP 8`：观察 D 帧第 7 列（speedAngleCorrection）是否稳定在 +0.05~0.2°、第 11 列（positionSpeedTarget）≈8、电机方向正确（向前）。
 3. **重点风险**：MIN_HZ=60Hz 常开，静止时可能看到 ±60Hz 抖动/爬行 → 见 §7 风险 1。若抖动明显，先把 `MIN_HZ` 降为 30（改 `core/cfg.h` 重编）或加 `speedCmd != 0` 门控（一行）。
 
@@ -219,7 +227,10 @@ speedAngleUnclamped = speedLoopDirection * (speedPContribution + speedIContribut
 | L3 | `SP 30` | ≈50mm/s | 过冲峰值约 72mm/s（行程内！max-travel 40 用于限制） |
 每级之间 `SP 0` 停 3s，确认"停车不自己往回走"（ramp 锁当前）。
 
-**第 3 步：回退通道**
+**第 3 步：参数复核**
+`?` 确认 `I` 显示 **0.30**（正号）、`K=-0.03`、`N=2`、`Y=2`、`M=2`、`X=0.02`。
+
+**第 4 步：回退通道**
 任意时刻 `X 0` → 立即回旧路径（不用重烧）；若仍失控：断电，或 `git checkout refactor/lean-split -- software/firmware/src` 重烧基线。
 
 **仿真参考（host, 100Hz 全链路 + 一阶车体模型 G=40 count/50ms per deg、τ=0.3s）**
