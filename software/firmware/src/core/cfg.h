@@ -195,9 +195,9 @@ const float CONTROL_DT = 0.0025f;
 //   折算成位置增量[count]：targetPos += speedCmd*0.2；SP=30 → 6 count/10ms = 600 count/s
 //   （按 1 count/50ms=1.85mm/s 即 ≈55.5mm/s）。读：control::outerLoop（v2 路径）@100Hz。
 const float MOTION_RAMP_DT_RATIO = 0.2f;
-// 位置误差钳位 ｜ 单位 平均编码器 count ｜ 60（≈5.5mm）｜ 防位置环被大误差一次性拽飞。
-//   注意：纯 P 位置环的最大速度指令 = X*POS_ERR_CLAMP（默认 0.02*60=1.2 count/50ms≈2.2mm/s），
-//   想要更高巡航速度需同时抬高 X 或本值。读：control::outerLoop @100Hz。
+// 位置误差钳位 ｜ 单位 平均编码器 count ｜ 60（≈5.5mm）｜ 只作用于位置环的修正量 trim，
+//   防被大误差一次性拽飞；巡航速度来自前馈 speedCmd，不经过本钳位（总限幅用 MS）。
+//   读：control::outerLoop（v2 位置环）@100Hz。
 const float POS_ERR_CLAMP = 60.0f;
 // 输出最小 STEP 频率 ｜ 单位 Hz ｜ 60 ｜ 静摩擦补偿（仿 kairobyte MIN_SPEED）：电机命令非零
 //   就至少给 ±MIN_HZ，让低速指令变成连续爬行而不是"抖一下就停"。只在运动控制 v2 激活
