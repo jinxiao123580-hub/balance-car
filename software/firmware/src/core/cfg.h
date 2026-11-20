@@ -200,9 +200,10 @@ const float MOTION_RAMP_DT_RATIO = 0.2f;
 //   读：control::outerLoop（v2 位置环）@100Hz。
 const float POS_ERR_CLAMP = 60.0f;
 // 输出最小 STEP 频率 ｜ 单位 Hz ｜ 60 ｜ 静摩擦补偿（仿 kairobyte MIN_SPEED）：电机命令非零
-//   就至少给 ±MIN_HZ，让低速指令变成连续爬行而不是"抖一下就停"。只在运动控制 v2 激活
-//   （X>0.0001）时生效；过大→低速抖动/爬行停不下来，实测从 30Hz 起逐级加。
-//   读：control::mixMotors @400Hz。
+//   就至少给 ±MIN_HZ，让低速指令变成连续爬行而不是"抖一下就停"。
+//   门控：只在"运动控制 v2 激活（X>0.0001）**且** speedCmd != 0（明确要求运动）"时生效——
+//   静止时 finalBalanceOutput 仍是非零微修正，无条件抬会把停车状态变成 ±60Hz 抖动/慢爬。
+//   过大→低速抖动/爬行停不下来，实测从 30Hz 起逐级加。读：control::mixMotors @400Hz。
 const float MIN_HZ = 60.0f;
 
 // SDO接地使用主地址0x68；若模块SDO拉高，应改为BMI2_I2C_SEC_ADDR(0x69)。

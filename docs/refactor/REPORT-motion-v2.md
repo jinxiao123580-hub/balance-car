@@ -2,9 +2,9 @@
 
 - 分支：`feature/motion-v2`（基线 `30ff50e`，Flash 89440B / RAM 8356B）
 - 规格：`docs/refactor/SPEC-motion-v2.md`；依据 `docs/research/STEPPER-CODE-STUDY.md`
-- 构建：`pio run` **SUCCESS**，**Flash 89956B（+516）/ RAM 8360B（+4）**
+- 构建：`pio run` **SUCCESS**，**Flash 90020B（+580）/ RAM 8360B（+4）**
   - +4B RAM = 新全局 `rampTargetCount`（1 个 float）
-  - +516B Flash = 位置斜坡/位置环/前馈分支 + X=0 旧路径分支 + MIN_HZ/清故障代码
+  - +580B Flash = 位置斜坡/位置环/前馈分支 + X=0 旧路径分支 + 位置参考抗饱和 + MIN_HZ/清故障代码
 
 ---
 
@@ -14,7 +14,7 @@
 ```c
 const float MOTION_RAMP_DT_RATIO = 0.2f;   // 位置斜坡：10ms/50ms
 const float POS_ERR_CLAMP        = 60.0f;  // 位置误差钳位 [count]（≈5.5mm）
-const float MIN_HZ               = 60.0f;  // 输出最小 STEP 频率 [Hz]（抗静摩擦）
+const float MIN_HZ               = 60.0f;  // 输出最小 STEP 频率 [Hz]（抗静摩擦；仅 v2+speedCmd!=0 时生效）
 ```
 
 ### 1.2 `core/state.h`
@@ -32,7 +32,7 @@ const float MIN_HZ               = 60.0f;  // 输出最小 STEP 频率 [Hz]（�
 | 变量 | 旧 | 新 |
 |---|---:|---:|
 | `speedKp`（K） | -0.10 | **-0.03** |
-| `speedKi`（I） | 0.0 | **0.30**（正号 = SPEC 值；代码内 I 项取负，见 §4） |
+| `speedKi`（I） | 0.0 | **-0.30**（**I 必须与 K 同号**，见 §4；幅值 0.30） |
 | `MAX_SPEED_ANGLE`（N） | 0.8 | **2.0** |
 | `positionKp`（X） | 0.02 | 0.02（v2 总开关，X>0.0001 生效） |
 | `MAX_POSITION_RETURN_SPEED`（Y） | 0.30 | **2.0** |
@@ -54,6 +54,8 @@ float velCmd = 0.0f;
 if (positionLoopActive()) {                  // ===== 运动控制 v2 =====
   if (speedCmd != 0.0f) rampTargetCount += speedCmd * MOTION_RAMP_DT_RATIO;  // ① 位置斜坡
   else { rampTargetCount = vehiclePosition; speedIntegral = 0.0f; }          // SP=0：锁当前 + 清积分
+  rampTargetCount = clampf(rampTargetCount, vehiclePosition - POS_ERR_CLAMP,  // ①b 位置参考抗饱和
+                           vehiclePosition + POS_ERR_CLAMP);                  //     （防按住/堵转时跑远）
   float posErr = rampTargetCount - vehiclePosition;                          // ② 位置环
   posErr = clampf(posErr, -POS_ERR_CLAMP, POS_ERR_CLAMP);
   if (posErr > POSITION_DEADBAND_COUNT) posErr -= POSITION_DEADBAND_COUNT;   //    死区 M（连续扣除）
@@ -75,7 +77,7 @@ speedError = velCmd - vehicleSpeed;          // 速度环输入
 const bool holdStill = positionLoopActive() && speedCmd == 0.0f;   // SP=0：每拍清积分
 if (holdStill || jogAngleControl || manualPitchBusy || fabsf(speedKi) < 1e-6) speedIntegral = 0.0f;
 else if (outerLoopAuthority >= 0.2f && fabsf(speedError) > SPEED_ERROR_DEADBAND) { ...原条件积分+抗饱和... }
-speedAngleUnclamped = speedLoopDirection * (P + I + D) + jogLeanOffset;  // 原式不变
+speedAngleUnclamped = speedLoopDirection * (P + I + D) + jogLeanOffset;  // 原式不变（I 项 = speedKi*∫err，I 与 K 同号）
 ... N 限幅 + slew（原式不变）
 ```
 
@@ -89,7 +91,9 @@ void clearMotionIntegrator() { speedIntegral = 0.0f; rampTargetCount = vehiclePo
 void mixMotors(float turnOffsetHz) {
   float motor1Command = finalBalanceOutput + turnOffsetHz;
   float motor2Command = finalBalanceOutput - turnOffsetHz;
-  if (positionLoopActive()) {                 // X=0 时整段跳过 → 旧路径逐表达式一致
+  // 门控：① v2 激活（X>0.0001）；② 明确要求运动（speedCmd != 0）——静止时直立环一直在做
+  //       非零微修正，无条件抬 MIN_HZ 会把停车状态变成 ±60Hz 抖动/慢爬。
+  if (positionLoopActive() && speedCmd != 0.0f) {
     if (motor1Command != 0.0f && fabsf(motor1Command) < MIN_HZ) motor1Command = (motor1Command > 0 ? MIN_HZ : -MIN_HZ);
     if (motor2Command != 0.0f && fabsf(motor2Command) < MIN_HZ) motor2Command = (motor2Command > 0 ? MIN_HZ : -MIN_HZ);
   }
@@ -123,7 +127,7 @@ X=0 时表达式等价于原 `positionKp > 1e-6` → 驻车 hold 行为恢复原
 ```
 SP(k) [count/50ms]                                     ┌─ 100Hz(control::outerLoop) ─┐
   └─位置斜坡 rampTargetCount += SP*0.2                  │                            │
-       └─posErr = clamp(ramp-pos, ±60)，再扣死区 M=2     │                            │
+       └─ramp = clamp(ramp, pos±60)；posErr = clamp(ramp-pos, ±60)，再扣死区 M=2     │
             └─trim = clamp(X*posErr, ±Y=2)              │  位置环只修残差            │
                  └─velCmd = clamp(SP + trim, ±MS=30)    │  前馈给巡航速度            │
                       └─speedError = velCmd - vehicleSpeed                          │
@@ -169,28 +173,24 @@ X 0
 
 ---
 
-## 4. ⚠️ 实现中发现的 SPEC 符号问题（已按"参数正号 + 代码内取负"处理，请复核）
+## 4. ⚠️ SPEC 的 I 符号问题与最终处理（Lead 定夺：统一符号，默认 I=-0.30）
 
 SPEC §3 写 `I=0.30`，但本代码里 P/I/D 三项**先相加、再统一乘 `speedLoopDirection(-1)`**：
 ```c
 speedAngleUnclamped = speedLoopDirection * (speedPContribution + speedIContribution + speedDContribution) + jogLeanOffset;
 ```
-而 `speedKp=-0.03`（负号是实车确认的正确方向）。若按字面写 `speedIContribution = speedKi*speedIntegral`（I 正号参与相加），
-积分项与 P 项**反向**：误差为正时 P 想往前推、I 想往后拉 → 极限环/发散。
-
-host 仿真（100Hz 全链路 + 一阶车体模型）验证：
+而 `speedKp=-0.03`（负号是实车确认的正确方向）。若 I 用正号参与相加，积分项与 P 项**反向** →
+误差为正时 P 想往前推、I 想往后拉。host 仿真（100Hz 全链路 + 一阶车体模型）：
 | 实现 | SP=8 | SP=16 | SP=30 |
 |---|---|---|---|
-| `I=+0.30` 正号直接相加 | 发散（−135mm/s 反向饱和） | 发散（−133mm/s） | 发散（−136mm/s） |
-| `I` 与 `K` 同向（本实现） | 15.4mm/s 收敛 | 27.4mm/s 收敛 | 50.1mm/s 收敛 |
+| `I=+0.30`（与 K 反号） | 发散（−135mm/s 反向饱和） | 发散（−133mm/s） | 发散（−136mm/s） |
+| `I=-0.30`（与 K 同号，**最终实现**） | 15.4mm/s 收敛 | 27.4mm/s 收敛 | 50.1mm/s 收敛 |
 
-**最终实现（两全）**：
-- 参数/面板保持 **`I = +0.30`**（SPEC 值，用户按 SPEC 输入 `I 0.30` 就是对的，PAR 回显也是 0.30）；
-- 代码内 I 项取负以与 P 同向：`speedIContribution = -speedKi * speedIntegral`；
-  抗饱和里两处 `candidateUnclamped/currentUnclamped` 同步用 `- speedKi * ...`（三处一致，已核对）。
-- 注释里写清"负号原因"，避免后来者又改回正号。
-
-（等价替代：把默认值改成 `I=-0.30`、公式保持 `speedKi*∫err`；但那样用户在面板按 SPEC 输入 0.30 会炸，故不采用。）
+**最终实现（统一符号，不搞代码内取负）**：
+- `speedKi` 默认值 = **`-0.30f`**（面板 `I` 默认显示 -0.30，与 K 的符号约定一致）；
+- 代码保持自然式：`speedIContribution = speedKi * speedIntegral;`，抗饱和两处 `currentUnclamped/candidateUnclamped` 同样是 `+ speedKi * ...`（三处一致）；
+- 注释写清 **I 必须与 K 同号**：当前 `K=-0.03`、`I=-0.30`；K 为负是本车 `speedLoopDirection=-1` 的极性约定。
+- **历史结论补进注释**：2026-11-19 那次"加 I 变极限环/稳态反向"的实验用的是 `I=+0.01/+0.02`，而 `K=-0.10`——两者**反号**，所以那次失败很可能是符号问题，不是 I 本身不行。以后调 I 请保持与 K 同号。
 
 ## 5. 保护路径核对
 
@@ -214,7 +214,7 @@ host 仿真（100Hz 全链路 + 一阶车体模型）验证：
 3. 记录 `?` 与 G/D 帧基线。
 
 **第 1 步：v2 首次上电（原地，不落地）**
-1. `X 0.02`（恢复 v2；其余默认已生效：`Y=2 M=2 K=-0.03 I=0.30 N=2`）。
+1. `X 0.02`（恢复 v2；其余默认已生效：`Y=2 M=2 K=-0.03 I=-0.30 N=2`）。
 2. 架空测试 `SP 8`：观察 D 帧第 7 列（speedAngleCorrection）是否稳定在 +0.05~0.2°、第 11 列（positionSpeedTarget）≈8、电机方向正确（向前）。
 3. **重点风险**：MIN_HZ=60Hz 常开，静止时可能看到 ±60Hz 抖动/爬行 → 见 §7 风险 1。若抖动明显，先把 `MIN_HZ` 降为 30（改 `core/cfg.h` 重编）或加 `speedCmd != 0` 门控（一行）。
 
@@ -228,7 +228,7 @@ host 仿真（100Hz 全链路 + 一阶车体模型）验证：
 每级之间 `SP 0` 停 3s，确认"停车不自己往回走"（ramp 锁当前）。
 
 **第 3 步：参数复核**
-`?` 确认 `I` 显示 **0.30**（正号）、`K=-0.03`、`N=2`、`Y=2`、`M=2`、`X=0.02`。
+`?` 确认 `I` 显示 **-0.30**（与 K 同号）、`K=-0.03`、`N=2`、`Y=2`、`M=2`、`X=0.02`。
 
 **第 4 步：回退通道**
 任意时刻 `X 0` → 立即回旧路径（不用重烧）；若仍失控：断电，或 `git checkout refactor/lean-split -- software/firmware/src` 重烧基线。
@@ -243,15 +243,24 @@ host 仿真（100Hz 全链路 + 一阶车体模型）验证：
 
 ---
 
-## 7. 已知风险与建议（未自行改动，等 Lead 决定）
+## 7. 风险处置（按 Lead 指示已落地）
 
-1. **MIN_HZ 常开**：`X>0` 时电机命令只要非零就抬到 ±60Hz。静摩擦明显时会改善低速连续性，但**静止/停车后可能与直立环形成 ±60Hz 抖动/缓慢爬行**（研究笔记也提示"从 30Hz 起试"）。
-   一行缓解方案（若实测有漂移）：`if (positionLoopActive() && (speedCmd != 0.0f || fabsf(vehicleSpeed) > 2.0f))` 再加 MIN_HZ。
-2. **位置环抗积分饱和**：`POS_ERR_CLAMP` 只钳误差，`rampTargetCount` 本身无钳位；若车被按住不动一段时间，斜坡目标会跑到很远（但 trim 被 Y=2 钳住、停车时 SP=0 会锁回当前，所以不会累积成危险指令）。可选两行加固：`rampTargetCount = clampf(rampTargetCount, vehiclePosition - POS_ERR_CLAMP, vehiclePosition + POS_ERR_CLAMP);`（=真·位置参考抗饱和），是否加由你定。
-3. **Y=2.0 的语义**：现在是"位置环修正量限幅"（≈3.7mm/s 修偏能力），不是总速度限幅（总限幅用 MS=30）。
-4. `panel/cmd.cpp` 里 `X/Y/M/K/I/N` 行尾的旧默认值注释（如"Y 默认0.30"）已过时，但按红线**未动 panel/**；PAR 回显读的是运行时值，不会误导操作，只是源码注释旧。
-
----
+1. **MIN_HZ 常开 → 已加 `speedCmd != 0` 门控（已解决）**
+   `mixMotors()` 现在是 `if (positionLoopActive() && speedCmd != 0.0f) { ...抬到 ±MIN_HZ... }`：
+   只有明确要求运动时才做静摩擦补偿；停车/驻车/静止时**不抬**，避免"直立环微修正被放大成 ±60Hz 抖动/慢爬"。
+   `X=0` 时仍然整段跳过（保持回退等价）。
+2. **位置参考抗饱和 → 已加（已解决）**
+   斜坡推进之后、算 posErr 之前：
+   ```c
+   rampTargetCount = clampf(rampTargetCount,
+                            vehiclePosition - POS_ERR_CLAMP,
+                            vehiclePosition + POS_ERR_CLAMP);
+   ```
+   被按住/堵转时位置参考不会跑远，放开瞬间不会"窜"；与"误差钳位只钳 trim"互补。
+3. **`Y=2.0` 的语义**：仍是"位置环修正量 trim 限幅"（≈3.7mm/s 修偏能力），总速度限幅用 `MS=30`。
+4. `panel/cmd.cpp` 里 `X/Y/M/K/I/N` 行尾的旧默认值注释（如"Y 默认0.30"、"I 默认0"）已过时，但按红线**未动 panel/**；
+   PAR 回显读运行时值，不会误导操作，只是源码注释旧。
+5. MIN_HZ=60Hz 的具体数值仍需上机定：若低速抖动/爬行明显，先降到 30Hz 再试（改 `core/cfg.h` 一个常量）。
 
 ## 8. 复现 / 证据
 - 构建：`& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -d "...\software\firmware"`
