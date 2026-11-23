@@ -231,6 +231,24 @@ const uint8_t SPEED_MISMATCH_CONFIRM = 5;
 // 注：2026-11-23 Phase A（L5）已撤掉"低速用位置差分关闭 IMU 积分"的硬门控，恢复 attitude 的
 //   3 档 trust；原 IMU_TRUST_MIN_POS_SPEED 常量随之删除（posDiffSpeed 只做诊断，不参与控制）。
 
+// ============================================================
+// 运动方向基准（task-15 符号规范化：全工程方向符号的唯一来源，禁止各模块写死 ±1）
+// ============================================================
+// BODY_FORWARD_SIGN：车体方向基准 ｜ 无量纲 ±1 ｜ **唯一未知量，必须上机标定**（SPEC-sign-convention §2）。
+//   语义：+1 = "正的倾角修正 corr（目标角高于 O）使车体向内部 +vehicleSpeed 方向加速"（即内部正速度=前进）；
+//         -1 = 反装（电机/编码器/安装方向整体相反）。
+//   推导关系（只有这里定义，其它模块只能引用）：
+//     speedLoopDirection = (int)BODY_FORWARD_SIGN                  // 速度环负反馈极性
+//     motion_drive 前馈  = BODY_FORWARD_SIGN * kLeanFF * speedCmd   // 纯开环倾角前馈（speedCmd 正=前进）
+//     jog 倾角方向       = speedLoopDirection*speedKp 的符号（remote_control 现成派生，自动跟随）
+//   标定前取 -1：与 2026-11-23 a815677 实测一致（dir=-1 + K=+0.10 静置最稳、K=-0.10 正反馈）。
+//   物理标定步骤见 docs/refactor/SPEC-sign-convention.md §2（^ +1°/-1° 看位移方向）。
+const float BODY_FORWARD_SIGN = - 1.0f;
+// kLeanFF：SP 速度指令 → 倾角前馈增益 ｜ 单位 deg per (count/50ms) ｜ 0.06（沿用 motionLean.feedForwardGain）｜
+//   纯前馈、无状态：leanFF = BODY_FORWARD_SIGN * kLeanFF * speedCmd，不闭环、不积分、无误差项。
+//   量级：SP=8 → |leanFF|≈0.48°（破粘门槛 0.5~0.7° 附近，补一部分静摩擦）。
+const float kLeanFF = 0.06f;
+
 // SDO接地使用主地址0x68；若模块SDO拉高，应改为BMI2_I2C_SEC_ADDR(0x69)。
 // BMI270 I2C 地址 ｜ 7bit 地址 ｜ BMI2_I2C_PRIM_ADDR=0x68（SDO 脚接地）。
 const uint8_t BMI270_ADDRESS = BMI2_I2C_PRIM_ADDR;

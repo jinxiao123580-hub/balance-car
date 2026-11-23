@@ -17,7 +17,10 @@
 //   旧默认 K=-0.10 叠加 dir=-1 = 双重取负 = 正反馈（实测静置 20s：摆 139mm、漂移 +7.69mm/s、Δ 46.7° 触发保护）。
 //   （注：上面“速度P直接STEP快速阻尼/叠加到直立环STEP频率输出”是已删除的 speedDirect 通道，
 //    现在速度环只改目标倾角，不再直接叠加 STEP 频率。）
-int speedLoopDirection = - 1;  // 2026-09-02 1→-1：架空实测定反。原=轮只往单方向转；翻号后=轮来回正反转（方向盘反）
+// speedLoopDirection：由 BODY_FORWARD_SIGN 推导（task-15 符号单点定义，禁止写死 ±1）。
+//   推导依据：plant 为"corr>0 ⇒ +内部速度方向加速"时，负反馈要求 dir 与 plant 同号；
+//   当前 BODY_FORWARD_SIGN=-1 ⇒ speedLoopDirection=-1（与 2026-09-02 架空实测及 11-23 稳定实测一致）。
+int speedLoopDirection = BODY_FORWARD_SIGN > 0.0f ? 1 : - 1;
 // 经典速度PI外环（改目标角）：speedAngleCorrection 叠加到目标平衡角，让车倾斜以移动。
 // **闪存里已有 SAVE 记录时以下默认值不生效**（开机 paramsBoot 会用记录覆盖 RAM）；
 //   影响面仅：新刷固件 / 擦除 flash / 发 DEF 命令。

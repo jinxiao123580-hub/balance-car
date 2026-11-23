@@ -265,6 +265,12 @@ extern bool manualMotionWasBusy;
 
 namespace remote {
 
+// motionLeanFeedForward — SP 速度指令的纯前馈倾角（task-15：无状态/无闭环/无积分）。
+//   公式：leanFF = BODY_FORWARD_SIGN * kLeanFF * speedCmd（speedCmd 正=前进）。
+//   单位：deg ｜ 调用：remote::leanOffset()（并入外环 leanOffset 通路）、panel `!` 符号链自检 ｜ 100Hz 级。
+//   ^ 手动通路与本前馈互斥：^ 接管时 motionDriveTick() 会把 speedCmd 清零 → leanFF=0。
+float motionLeanFeedForward();
+
 // motionDriveTick — 作用：100Hz 运动驱动入口（原 updateOuterLoop 的 manualForward.busy() 分支 + 释放段）。
 // 参数：无。返回：true=运动驱动接管本拍（调用方必须跳过速度 PI，避免两套目标角打架）。
 // 调用：remote::tick100() 每 100Hz，在点动调度之后、位置 P 外环之前。边界：见 .cpp。

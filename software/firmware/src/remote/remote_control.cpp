@@ -80,7 +80,8 @@ bool tick100(bool & jogPos, bool & jogAngle) {
   bool jogAngleControl = jogPositionControl || positionLean.busy();
   // jog 倾角参与时清掉速度环目标：本拍速度 PI 不能再叠加自己的目标（否则两套位置/速度目标叠加）。
   if (jogAngleControl) positionSpeedTarget = targetForwardSpeed = 0;
-  // jog 方向符号：speedLoopDirection×speedKp 的符号决定"往哪边倾对应前进"（默认 -1×-0.10>0 → +1）。
+  // jog 方向符号：speedLoopDirection×speedKp 的符号决定"往哪边倾对应前进"。
+  // task-15：speedLoopDirection 由 BODY_FORWARD_SIGN 推导，本式自动跟随，不再写死。
   // 必须与速度环极性一致，否则点动会反向跑。
   float jogDirection = speedLoopDirection * speedKp >= 0 ? 1.0f: - 1.0f;
   // ⑤ jog 倾角环：仅点动位置控制时喂位置误差，否则喂 0（按 0.30deg/s 释放）；direction 见上。
@@ -95,10 +96,12 @@ bool tick100(bool & jogPos, bool & jogAngle) {
 // ============================================================
 // 数据接口
 // ============================================================
-// leanOffset — 作用：运动/jog 叠加的目标倾角修正（motionLean.applied）。单位 deg（±0.90）。
-// 调用：main 每 400Hz 传给 control::updateAuthority()。
+// leanOffset — 作用：叠加到目标角的倾角修正 = ^/jog 倾角(motionLean.applied) + SP 纯前馈(leanFF)。
+//   单位 deg ｜ 调用：main 每 400Hz 传给 control::updateAuthority() ｜ 2026-11-23 task-15。
+//   SP 通路：leanFF = BODY_FORWARD_SIGN * kLeanFF * speedCmd（纯开环，反馈由 control::cascade 唯一承担）。
+//   ^ 通路：motionLean.applied（接管时 motionDriveTick 已清 speedCmd → leanFF=0，二者互斥）。
 float leanOffset() {
-  return motionLean.applied;
+  return motionLean.applied + motionLeanFeedForward();
 }
 
 // turnOffset — 作用：转向差模输出（turnOutput）。单位 STEP Hz。调用：main 每 400Hz 传给 control::mixMotors()。

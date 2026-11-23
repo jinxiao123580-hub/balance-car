@@ -4,6 +4,14 @@
 
 namespace remote {
 
+// motionLeanFeedForward — SP 速度指令的纯前馈倾角（task-15：唯一前馈，反馈环只有 control::cascade 一套）。
+// 公式：leanFF = BODY_FORWARD_SIGN * kLeanFF * speedCmd；无状态、不闭环、不积分、无误差项。
+// 用途：SP 的"起步破粘"前馈，经 remote::leanOffset() 叠加到 targetAngle = O + authority*(corr + leanFF)。
+// 互斥：^ 手动通路接管时 motionDriveTick() 清 speedCmd → 本前馈自动为 0。
+float motionLeanFeedForward() {
+  return BODY_FORWARD_SIGN * kLeanFF * speedCmd;
+}
+
 // motionDriveTick — 100Hz 运动驱动：^ forward≠0 时接管倾角通路，否则只做平滑释放。
 // 流程（接管）：入口对齐 → 档位归一化 → 速度斜坡 → 200ms 净速度 → 预测位置修正 → 倾角 → 清速度环目标。
 // 返回 true 时调用方（remote::tick100()→main）跳过 control::outerLoop()：本拍目标角由 motionLean 决定。
@@ -40,7 +48,10 @@ bool motionDriveTick() {
     motionLean.update(motionSpeedReference + posCorrection, netSpeed, true, .01f);
     // 运动接管期间把速度 PI 的目标清零：本拍 control::outerLoop() 不会执行，
     // 这两个量只可能被残留使用，清掉可防止下一拍速度 PI 用旧目标突然发力。
+    // task-15：同时清 SP（speedCmd），保证 SP 纯前馈 leanFF=BODY_FORWARD_SIGN*kLeanFF*speedCmd=0，
+    //   ^ 通路与本前馈互斥（否则 ^ 接管期间会残留 SP 前馈，两套倾角叠加）。
     positionSpeedTarget = targetForwardSpeed = 0.0f;
+    speedCmd = 0.0f;
     // 清速度环历史（积分/微分/上一拍误差）：手动通路退出后速度 PI 要"无扰接管"，不能带着运动期间的旧账。
     control::clearSpeedLoopForMotionBypass();
     return true;

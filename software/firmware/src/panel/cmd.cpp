@@ -328,6 +328,32 @@ void handleLine(char * cmd, uint8_t len) {
     reply.print(speedMismatchEvents);
     reply.print(" lastMismatchDiff=");
     reply.println(lastMismatchDiff);
+    // 符号链自检（task-15）：print 期望链（SP=+8）与实际值，物理标定时看 actual 那一半。
+    // 期望：SP>0(后退) → speedCmd=-8 → leanFF=BODY_FORWARD_SIGN*kLeanFF*(-8) → targetO 符号=leanFF 符号。
+    {
+      const float expectedCmd = -8.0f;                                  // SP=+8 的内部 speedCmd
+      const float expectedFF = BODY_FORWARD_SIGN * kLeanFF * expectedCmd;
+      reply.print("signChain: S=");
+      reply.print(BODY_FORWARD_SIGN, 0);
+      reply.print(" dir=");
+      reply.print(speedLoopDirection);
+      reply.print(" kFF=");
+      reply.print(kLeanFF, 3);
+      reply.print(" | SP=+8 => speedCmd=");
+      reply.print(expectedCmd, 1);
+      reply.print(" leanFF=");
+      reply.print(expectedFF, 3);
+      reply.print(" targetO=");
+      reply.print(expectedFF > 0.0f ? "ABOVE" : (expectedFF < 0.0f ? "BELOW" : "ZERO"));
+      reply.println();
+      reply.print("signChain actual: speedCmd=");
+      reply.print(speedCmd, 2);
+      reply.print(" leanFF=");
+      reply.print(remote::motionLeanFeedForward(), 3);
+      reply.print(" targetO=");
+      reply.print(targetBalanceAngle - balanceAngleOffset, 2);
+      reply.println(" deg");
+    }
     // 速度测量低通（task-13）：tau 秒（0=禁用透传）+ 实际 alpha=dt/(tau+dt)，dt=CONTROL_DT×4=0.01s。
     {
       const float speedFilterDt = CONTROL_DT * 4.0f;
