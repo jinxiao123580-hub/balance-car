@@ -202,6 +202,11 @@ bool leanResetRequested = false;
 
 namespace control {
 
+// speedMeasTauS：速度测量一阶低通时间常数（运行时可变）｜ 单位 s ｜ 0=禁用（直接透传）｜
+//   初值 = core/cfg.h 默认 0.15；写：panel `Q <秒>`（钳 SPEED_MEAS_TAU_MIN_S~MAX_S）｜
+//   读：outerLoop 每 100Hz 按 alpha=dt/(tau+dt) 现算（改 tau 立即生效）｜ 不持久化，重启回默认。
+float speedMeasTauS = SPEED_MEAS_TAU_S;
+
 // ============================================================
 // 漂移拉回外环
 // 成熟步进平衡车串级外环：100Hz速度PI -> 小目标倾角。
@@ -304,10 +309,19 @@ void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy
   // --------------------------------------------------------
   // 6. 速度误差（v2：velCmd 来自位置环；X=0：来自 targetForwardSpeed）
   // --------------------------------------------------------
-  // 2026-11-12 回退：τ=0.25s 的速度低通把速度外环推过临界（pitch sd 0.17°→3.0°），
-  // 回到原始瞬时速度；滤波思路保留在 SPEED_MEAS_TAU_S 注释里，要用只能小步试。
-  vehicleSpeedFiltered = vehicleSpeed;
-  speedError = velCmd - vehicleSpeed;
+  // 速度环用"测量低通后"的速度（2026-11-23 task-13 启用；此前 vehicleSpeedFiltered=vehicleSpeed 直接透传）：
+  //   一阶 IIR：vehicleSpeedFiltered += (vehicleSpeed - vehicleSpeedFiltered) * alpha
+  //   外环 100Hz ⇒ dt = CONTROL_DT×4 = 0.01s；alpha = dt/(tau+dt)。
+  //   tau=0.15 → alpha = 0.01/0.16 = 0.0625（转折频率≈1.06Hz；实测 1Hz 振型处约 −3dB/45° 滞后）。
+  //   tau<=0（面板 `Q 0` 禁用）→ alpha=1 → 直接透传，回到原始瞬时速度。
+  //   tau 每拍现算：`Q` 命令改完下一拍立即生效（上机扫参不用重烧）。
+  //   **vehicleSpeed 本身不动**（D 列 17 仍是 raw Kalman 速度），本滤波只服务速度环内部。
+  const float speedFilterDt = CONTROL_DT * 4.0f;
+  const float speedFilterAlpha = (speedMeasTauS > 0.0f)
+                                   ? speedFilterDt / (speedMeasTauS + speedFilterDt)
+                                   : 1.0f;
+  vehicleSpeedFiltered += (vehicleSpeed - vehicleSpeedFiltered) * speedFilterAlpha;
+  speedError = velCmd - vehicleSpeedFiltered;
   // --------------------------------------------------------
   // 7. 速度PI生成目标角
   // --------------------------------------------------------
@@ -436,6 +450,8 @@ void clearSpeedLoopForMotionBypass() {
 void clearMotionIntegrator() {
   speedIntegral = 0.0f;
   rampTargetCount = vehiclePosition;
+  // 速度测量低通复位：故障恢复不拖旧滤波值，下一拍从当前原始速度重新收敛（task-13）。
+  vehicleSpeedFiltered = vehicleSpeed;
 }
 
 }  // namespace control

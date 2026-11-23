@@ -325,6 +325,15 @@ void handleLine(char * cmd, uint8_t len) {
     reply.print(speedMismatchEvents);
     reply.print(" lastMismatchDiff=");
     reply.println(lastMismatchDiff);
+    // 速度测量低通（task-13）：tau 秒（0=禁用透传）+ 实际 alpha=dt/(tau+dt)，dt=CONTROL_DT×4=0.01s。
+    {
+      const float speedFilterDt = CONTROL_DT * 4.0f;
+      reply.print("speedTauS=");
+      reply.print(control::speedMeasTauS, 3);
+      reply.print(" speedTauAlpha=");
+      reply.println((control::speedMeasTauS > 0.0f)
+                      ? (speedFilterDt / (control::speedMeasTauS + speedFilterDt)) : 1.0f, 4);
+    }
     return;
   }
   // 无值的单字母命令到此为止（例如只发一个 "C" 不会捕获位置，
@@ -577,6 +586,16 @@ void handleLine(char * cmd, uint8_t len) {
     case 'M':
     case 'm':
       POSITION_DEADBAND_COUNT = fabsf(val);  // M 位置死区，默认12 count（约1.11mm）
+      break;
+    case 'Q':
+    case 'q':
+      // Q 速度测量低通 tau（秒）：调试用运行时覆盖，不持久化、不进 22 项参数表（task-13）。
+      // 0 = 禁用低通（回到直接透传）；否则 clamp 0.02~1.0，防 0/巨值分别造成无阻尼或纯延迟。
+      // 扫参示例：Q 0.05 / Q 0.10 / Q 0.15 / Q 0.25；重启回 cfg.h 默认 0.15。
+      // 注：字母 V 已被"手动转向"占用（case 'V'），故 tau 用 Q。
+      control::speedMeasTauS = (val == 0.0f) ? 0.0f
+                              : clampf(val, SPEED_MEAS_TAU_MIN_S, SPEED_MEAS_TAU_MAX_S);
+      val = control::speedMeasTauS;  // 回显实际生效值（被 clamp 时能看出来）
       break;
     case 'C':
     case 'c':

@@ -18,9 +18,15 @@ namespace control {
 // 读：outerLoop（分支）、mixMotors（MIN_HZ 是否生效）、remote 驻车 hold（v2 时禁用）。
 bool positionLoopActive();
 
+// speedMeasTauS：速度测量一阶低通时间常数（运行时可变）｜ 单位 s ｜ 0=禁用（直接透传）｜
+//   初值 = core/cfg.h 的 SPEED_MEAS_TAU_S(0.15)；写：panel `Q <秒>` 命令（clamp 0.02~1.0）｜
+//   读：outerLoop 每 100Hz 按 alpha=dt/(tau+dt) 现算（改 tau 下一拍立即生效）｜ 不持久化。
+extern float speedMeasTauS;
+
 // outerLoop：100Hz 串级外环（无返回）。
 // v2（X>0.0001）：speedCmd → 位置斜坡 rampTargetCount → 位置环(trim=X*posErr, ±Y)
 //   → velCmd = speedCmd + trim（前馈）→ clamp ±MS → 速度 PI(K/I/D) → N 限幅 → slew。
+// 速度环输入统一用测量低通后的 vehicleSpeedFiltered（task-13，tau=speedMeasTauS），raw vehicleSpeed 只进遥测。
 // X=0（旧路径）：velCmd = targetForwardSpeed（= speedCmd，或 remote 位置保持/运动计划给出的值）。
 // 参数：jogPositionControl/jogAngleControl=远控点动调度标志；motionWasBusy=^ 运动接管标志（真则清 SP）；
 //   manualPitchBusy=手动俯仰忙；jogLeanOffset=jog 倾角 deg。
