@@ -354,6 +354,48 @@ void handleLine(char * cmd, uint8_t len) {
       reply.print(targetBalanceAngle - balanceAngleOffset, 2);
       reply.println(" deg");
     }
+    // 跨通路一致性自检（task-16）：打印"内部约定下的实际符号"+ "SP=+8 按当前符号链的预计位移方向"，
+    // 便于上机一测就知道问题在链路哪一段（接口转换 / 前馈 / 反馈 / 编码器方向 / 物理映射）。
+    // 内部约定（必须与代码一致，不要凭直觉）：
+    //   vehicleSpeed 正 = 前进（v+=fwd）；vehiclePosition 正 = 后退（pos+=bwd，11-19 位移口径：+pos=后退）；
+    //   speedCmd 正 = 前进（cmd+=fwd，SP 入口已取反：SP>0=后退 → speedCmd<0）。
+    {
+      reply.print("signChain2 conv: v(+)=fwd pos(+)=bwd cmd(+)=fwd | actual: vehicleSpeed=");
+      reply.print(vehicleSpeed, 2);
+      reply.print((vehicleSpeed > 0.0f) ? "(+fwd)" : (vehicleSpeed < 0.0f ? "(-bwd)" : "(0)"));
+      reply.print(" pos=");
+      reply.print(vehiclePosition, 1);
+      reply.print((vehiclePosition > 0.0f) ? "(+bwd)" : (vehiclePosition < 0.0f ? "(-fwd)" : "(0)"));
+      reply.print(" speedCmd=");
+      reply.print(speedCmd, 2);
+      reply.print((speedCmd > 0.0f) ? "(+fwd)" : (speedCmd < 0.0f ? "(-bwd)" : "(0)"));
+      reply.print(" filtered=");
+      reply.println(vehicleSpeedFiltered, 2);
+      // SP=+8（接口：后退）按"当前符号链"推一遍：接口转换 → 前馈 → 反馈 → 目标角 → 预计位移方向。
+      // 说明：corr 用当前滤波速度算（静态≈0，即 P 的饱和方向），未做 N 限幅/slew（只判符号）；authority 按 1 归一化。
+      const float spTest = 8.0f;                              // 接口 SP=+8（后退）
+      const float cmdTest = - spTest;                         // 接口转换（唯一一次）：内部负=后退
+      const float ffTest = BODY_FORWARD_SIGN * kLeanFF * cmdTest;
+      const float errTest = cmdTest - vehicleSpeedFiltered;   // 静态时≈-8
+      const float pTest = speedKp * errTest;
+      const float corrTest = speedLoopDirection * pTest;      // 符号量（未限幅）
+      const float targetTest = corrTest + ffTest;             // 目标角相对 O 的偏置（deg，只判符号）
+      // 物理映射（由 BODY_FORWARD_SIGN 编码）：S=-1 时"目标角高于 O ⇒ 后退 ⇒ +pos"；S=+1 反之。
+      const int signTarget = targetTest > 0.0f ? 1 : (targetTest < 0.0f ? - 1: 0);
+      const int signExpectPos = (int)(- BODY_FORWARD_SIGN) * signTarget;
+      reply.print("signChain2 SP=+8 => speedCmd=");
+      reply.print(cmdTest, 1);
+      reply.print(" leanFF=");
+      reply.print(ffTest, 3);
+      reply.print(" corr=");
+      reply.print(corrTest, 3);
+      reply.print(" targetO=");
+      reply.print(signTarget > 0 ? "ABOVE" : (signTarget < 0 ? "BELOW" : "ZERO"));
+      reply.print(" | physical_expect=");
+      reply.print(signExpectPos > 0 ? "+pos(backward)" : (signExpectPos < 0 ? "-pos(forward)" : "N/A"));
+      reply.print(" interface_expect=+pos(backward) => ");
+      reply.println(signExpectPos > 0 ? "OK" : "MISMATCH");
+    }
     // 速度测量低通（task-13）：tau 秒（0=禁用透传）+ 实际 alpha=dt/(tau+dt)，dt=CONTROL_DT×4=0.01s。
     {
       const float speedFilterDt = CONTROL_DT * 4.0f;
