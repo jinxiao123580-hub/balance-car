@@ -4,6 +4,11 @@
 > 镜像：HEAD `86a1c93`（分支 `refactor/lean-split`），Flash 89440B / RAM 8356B。
 > 备份：`docs/refactor/firmware-refactor-86a1c93.bin`（SHA256 前 16 位 `3270AA21EF835123`）
 
+> ⚠️ **2026-11-23 极性更正**：本文中"speedKp 必须为负 / `K=-0.10` 稳定"的结论**已否证**。
+> 实测 `K=-0.10` 是正反馈（静置 20s 摆 139mm、Δ→46.7° 触发保护）；`K=+0.10` 才稳（摆 7.2~8.0mm、漂移 +0.01mm/s）。
+> 现默认 `K=+0.10`；接口 `SP>0=后退` 由内部取反（`speedCmd = -value`）保证，`speedLoopDirection` 保持 -1。
+
+
 ## 1. 烧录
 
 ```
