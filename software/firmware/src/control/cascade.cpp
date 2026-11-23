@@ -9,36 +9,43 @@
 // 用于解决“只改变目标角度，轮速响应滞后明显”的问题。
 // 这一路直接叠加到直立环STEP频率输出，但权限受姿态限制。
 // ------------------------------------------------------------
-// speedLoopDirection：速度误差→角度修正的符号 ｜ 无量纲 ±1 ｜ 当前 -1（2026-09-02 架空实测定反后翻号）｜
+// speedLoopDirection：速度修正→目标角的符号 ｜ 无量纲 ±1 ｜ 当前 -1（2026-09-02 架空实测定反后翻号）｜
 //   写：无（编译期常量）｜ 读：outerLoop、remote 点动方向 ｜ 100Hz。
+//   **2026-11-23 实测更正**：-1 是"速度修正→目标角"这一层的极性约定，与 lean/点动方向映射共用，
+//   **不要用改它来翻速度环方向**。内部速度指令与 vehicleSpeed/vehiclePosition 统一"向前=正"：
+//   dir=-1 时 err>0（需要前进）→ P>0 → ×(-1) → 目标角低于 O → 前进；所以 **speedKp 必须为正**才是负反馈。
+//   旧默认 K=-0.10 叠加 dir=-1 = 双重取负 = 正反馈（实测静置 20s：摆 139mm、漂移 +7.69mm/s、Δ 46.7° 触发保护）。
 //   （注：上面“速度P直接STEP快速阻尼/叠加到直立环STEP频率输出”是已删除的 speedDirect 通道，
 //    现在速度环只改目标倾角，不再直接叠加 STEP 频率。）
 int speedLoopDirection = - 1;  // 2026-09-02 1→-1：架空实测定反。原=轮只往单方向转；翻号后=轮来回正反转（方向盘反）
 // 经典速度PI外环（改目标角）：speedAngleCorrection 叠加到目标平衡角，让车倾斜以移动。
-// 2026-11-23 Phase A（L6）：以下默认值回到 2026-11-19 已验证的保守基线（v2 的 I=-0.30+N=2.0 组合
-//   在 2026-11-20 实测直接翻车）。**闪存里已有 SAVE 记录时这些默认值不生效**（开机 paramsBoot 会用
-//   记录覆盖 RAM）；影响面仅：新刷固件 / 擦除 flash / 发 DEF 命令。
-// speedKp：速度环 P 增益（面板 K / SV 命令在线可调）｜ 单位 deg/(count/50ms) ｜ 默认 -0.10（Phase A 回保守基线）。
-// 整定依据：-0.02 太小（SP=8 只给 0.16°，低于静摩擦破粘 0.5~0.7°）；-0.10 在 SP±8 给 ±43mm 对称位移；
-//   >=0.20 会猛冲撞翻。写：panel K/SV/LOAD/DEF ｜ 读：outerLoop 100Hz。
-float speedKp = - 0.10f;  // Phase A 回已实测基线（2026-11-19：SP±8 对称 ±43.8/−43.0mm）；负号=正确方向。
-// 2026-11-19：−0.02 太小（SP=8 只产生 0.16°，低于破粘门槛 0.5~0.7°），
-// 实测 −0.10 在 SP±8 下给出 +43.8/−43.0mm 的对称位移（2% 差）。
-// 上限：≥0.20 会猛冲撞翻（SV 0.20/0.30 实测 −47.9/−11.9mm/s）。
-// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（Phase A 暂关；符号约定见下）｜
+// **闪存里已有 SAVE 记录时以下默认值不生效**（开机 paramsBoot 会用记录覆盖 RAM）；
+//   影响面仅：新刷固件 / 擦除 flash / 发 DEF 命令。
+// speedKp：速度环 P 增益（面板 K / SV 命令在线可调）｜ 单位 deg/(count/50ms) ｜ 默认 +0.10。
+//   **极性（2026-11-23 实车修正）**：内部速度指令与 vehicleSpeed/vehiclePosition 统一"向前=正"，
+//   而 P 之后还要乘 speedLoopDirection(-1)，所以 **K 必须为正**才是负反馈（K<0 = 双重取负 = 正反馈）。
+//   实测（O=1.10，静置 20s）：K=+0.10 摆 7.2~8.0mm、漂移 +0.01mm/s（两次复现，最优）；
+//   K=+0.20 摆 7.6mm/漂移 +0.26mm/s；K=+0.05 摆 32.7mm；K=0 摆 10.2mm；K=-0.10 摆 139mm/漂移 +7.69mm/s/Δ 46.7° 触发保护。
+//   幅值依据：|K|=0.02 太小（SP=8 只给 0.16°，低于静摩擦破粘 0.5~0.7°）；|K|=0.10 在 SP±8 给 ±43mm 对称位移。
+//   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop 100Hz。
+float speedKp = 0.10f;  // 2026-11-23 极性修正：正值=负反馈（旧默认 -0.10 是正反馈，实车已复现失稳）。
+// 2026-11-19（旧链路 K=-0.10，方向由"SP 不取反"抵消，位移结论仍可用）：|K|=0.02 太小（SP=8 只给 0.16°），
+//   |K|=0.10 在 SP±8 给 +43.8/−43.0mm 对称位移（2% 差）；|K|≥0.20 猛冲（SV 0.20/0.30 实测 −47.9/−11.9mm/s）。
+//   注意：以上只说明"幅值"，符号结论已作废 —— 正确极性是 K>0（见上）。
+// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（暂关；符号约定见下）｜
 //   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
-float speedKi = 0.0f;  // Phase A 回保守基线：I 暂关。**I 必须与 K 同号**（如 K=-0.10 → I 应为负）。
-//   原因：本车 speedLoopDirection=-1 是"极性约定"，P/I/D 三项相加后整体乘 -1；只有 I 与 K 同号，
-//   积分项才与 P 同向（I 项与 P 项一起被 dir 翻号）。I 反号会让积分把车往反方向推，host 仿真已复现发散。
-//   历史：2026-11-19 试过"加 I 变极限环/稳态反向"，那次用的是 I=+0.01/+0.02 而 K=-0.10（两者反号）——
-//   失败很可能是符号问题，不是 I 本身不行；以后调 I 请保持与 K 同号（当前均为负）。
+float speedKi = 0.0f;  // 暂关。**I 必须与 K 同号 = 正**（当前 K=+0.10，所以启用时 I 应为正）。
+//   原因：P/I/D 三项相加后整体乘 speedLoopDirection(-1)；只有 I 与 K 同号，积分项才与 P 同向。
+//   量级：≈ K/τ（τ=1~3s → I≈+0.03~+0.10）。
+//   历史：2026-11-19 试过"加 I 变极限环/稳态反向"，那次用 I=+0.01/+0.02 配 K=-0.10（两者反号）——
+//   失败是符号问题，不是 I 本身不行（2026-11-23 已确认正确极性为 K>0，I 应为正）。
 // speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
 //   注意不要与直立环 balanceKd 混淆：本值作用在 speedErrorDotFilt 上，单位差一个时间量纲。
 float speedKd = 0.0f;
 // MAX_SPEED_ANGLE（N）：速度修正目标角硬限幅 ｜ 单位 deg ｜ 默认 0.8（Phase A 回保守基线）：
 //   N=2.0 时速度误差一大外环就反向拽 2° 翻车；0.8 起步 0.96° 截到 0.8°（仍破粘）、反向最大 0.8° 拽不翻。
 //   写：panel N/LOAD/DEF ｜ 读：outerLoop 钳位、面板回显 ｜ 100Hz。
-//   饱和点：|speedAngleUnclamped|>=N 即饱和；K=-0.10 时对应 |speedError|>=N/|K|=8 count/50ms（≈14.8mm/s）。
+//   饱和点：|speedAngleUnclamped|>=N 即饱和；|K|=0.10 时对应 |speedError|>=N/|K|=8 count/50ms（≈14.8mm/s）。
 float MAX_SPEED_ANGLE = 0.8f;  // Phase A 回保守基线（0.8° 是旧结构的稳定边界）。
 // SPEED_INTEGRAL_LIMIT（W）：速度积分累积上限 ｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
 //   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选钳位 ｜ 100Hz。
@@ -105,9 +112,10 @@ float outerLoopAuthority = 1.0f;
 // targetForwardSpeed：速度环目标速度 ｜ 单位 count/50ms，向前为正（1.85mm/s per count/50ms）｜
 //   写：outerLoop（SP/点动）、remote 位置保持/运动计划、故障清零 ｜ 读：outerLoop 算 speedError、遥测 ｜ 100Hz。
 float targetForwardSpeed = 0.0f;
-// SP 命令设定的目标速度（count/50ms）。与 ^ 手动通路互斥：^ 活动时被清零。
-// speedCmd：SP 命令设定的目标速度（唯一速度设定入口）｜ 单位 count/50ms ｜
-//   范围 ±MAX_TARGET_FORWARD_SPEED ｜ 写：panel SP 命令、MS 收缩时回钳 ｜ 读：outerLoop（^ 运动时清零）｜ 100Hz。
+// speedCmd：内部目标速度（唯一速度设定入口）｜ 单位 count/50ms ｜ **正=前进**（与 vehicleSpeed/vehiclePosition 同向）｜
+//   接口约定：面板 `SP <v>` 的 v>0=后退；SP 处理时取反写入本变量（2026-11-23 极性修正），回显/`?` 再取反显示接口值。
+//   与 ^ 手动通路互斥：^ 活动时被清零。范围 ±MAX_TARGET_FORWARD_SPEED ｜
+//   写：panel SP 命令（取反）、MS 收缩时回钳、故障清零 ｜ 读：outerLoop ｜ 100Hz。
 float speedCmd = 0.0f;
 // ============================================================
 // 目标角阶跃测试
@@ -241,7 +249,8 @@ bool positionLoopActive() {
 //
 // X=0（positionKp<=0.0001）→ 完全走旧路径：velCmd = targetForwardSpeed（SP 非 0 时= speedCmd，
 //   SP=0 时= remote 驻车 hold/运动计划给出的值），不推进斜坡、不算 trim/POS_ERR_CLAMP、
-//   不启用 MIN_HZ、remote 驻车 hold 恢复；用于 A/B 回退对比（配 K=-0.10/I=0/N=0.8 即与基线数值一致）。
+//   不启用 MIN_HZ、remote 驻车 hold 恢复；用于 A/B 回退对比
+//   （配 K=+0.10/I=0/N=0.8 即与 2026-11-20 之前的物理行为一致；旧文档里的 K=-0.10 是错误极性）。
 //
 // outerLoop：100Hz 外环（无返回）。调用：main.cpp loop 每 4 个 400Hz 拍一次（10ms），
 //   仅在 remote::tick100() 返回 false（运动驱动未接管）时调用。

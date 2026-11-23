@@ -83,16 +83,17 @@ extern float SPEED_ERROR_DEADBAND;
 // MAX_TARGET_FORWARD_SPEED：目标速度上限（MS 命令，RAM-only）｜ 单位 count/50ms ｜ 默认 30（≈55.5mm/s；
 //   8 太小会锁在静摩擦主导区）｜ 写：panel MS、SP 钳位 ｜ 读：outerLoop 安全限幅 ｜ 100Hz。
 extern float MAX_TARGET_FORWARD_SPEED;
-// speedLoopDirection：速度误差→角度修正的符号 ｜ 无量纲 ±1 ｜ 当前 -1（2026-09-02 架空实测定反后翻号）｜
+// speedLoopDirection：速度修正→目标角的符号 ｜ 无量纲 ±1 ｜ 当前 -1（2026-09-02 架空实测定反后翻号）｜
+//   **2026-11-23：不要改它来翻速度环方向**（与 lean/点动映射共用）；dir=-1 下 speedKp 必须为正才是负反馈。
 //   写：无（常量）｜ 读：outerLoop、remote 点动方向 ｜ 100Hz。
 extern int speedLoopDirection;
-// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 -0.10（Phase A 回保守基线：
-//   2026-11-19 实测 SP±8 对称 ±43mm；-0.02 太小破不了粘，>=0.20 会猛冲撞翻）｜
+// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 **+0.10**（**K 必须为正**才是
+//   负反馈；2026-11-23 静置实测 +0.10 最优：摆 7.2~8.0mm/漂移 +0.01mm/s；K=-0.10 是正反馈，摆 139mm/Δ 46.7°）｜
 //   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
 extern float speedKp;
-// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（Phase A 暂关）｜
-//   **I 必须与 K 同号**：本车 speedLoopDirection=-1，P/I/D 相加后统一乘 -1，反号会让积分与 P 反向；
-//   量级 ≈ K/τ（τ=1~3s，K=-0.10 → I≈-0.03~-0.10）｜
+// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（暂关）｜
+//   **I 必须与 K 同号 = 正**（当前 K=+0.10）：P/I/D 相加后统一乘 speedLoopDirection(-1)，反号会让积分与 P 反向；
+//   量级 ≈ K/τ（τ=1~3s → I≈+0.03~+0.10）｜
 //   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
 extern float speedKi;
 // speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜
@@ -126,8 +127,9 @@ extern float turnKd;
 // targetForwardSpeed：速度环目标速度 ｜ 单位 count/50ms ｜ 范围 ±MAX_TARGET_FORWARD_SPEED ｜
 //   写：outerLoop(SP/点动)、remote 位置环、motionDrive、故障清零 ｜ 读：outerLoop(speedError)、remote、遥测 ｜ 100Hz 级。
 extern float targetForwardSpeed;
-// speedCmd：SP 命令设定的目标速度（唯一速度设定入口）｜ 单位 count/50ms ｜ 范围 ±MAX_TARGET_FORWARD_SPEED ｜
-//   写：panel SP/MS 命令 ｜ 读：outerLoop（^ 运动时清零）｜ 随命令更新、100Hz 检查。
+// speedCmd：内部目标速度（唯一速度设定入口）｜ 单位 count/50ms ｜ **正=前进**（与 vehicleSpeed/vehiclePosition 同向）｜
+//   接口 `SP <v>`：v>0=后退，写入时取反；回显显示接口值 ｜ 范围 ±MAX_TARGET_FORWARD_SPEED ｜
+//   写：panel SP（取反）/MS 回钳/故障清零 ｜ 读：outerLoop ｜ 随命令更新、100Hz 检查。
 extern float speedCmd;
 // targetTurnRate：转向目标角速度 ｜ 单位 deg/s ｜ 当前恒 0（无写入者，转向环只保留结构）｜
 //   写：无 ｜ 读：updateTurn ｜ 400Hz。

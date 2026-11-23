@@ -22,13 +22,16 @@ static bool btCmdOverflow = false;
 // handleTunableCommand() —— 两字母运行时通路（必须在单字母解析之前拦）
 //
 // 支持的 4 条（大小写不敏感，两字母后必须是空格/TAB 或行尾）：
-//   SP <v>  目标速度 speedCmd，单位 count/50ms，钳 ±MAX_TARGET_FORWARD_SPEED(MS)。
-//           SP>0 = 后退，SP<0 = 前进（2026-11-19 用 12/12 腿验证过方向）。
+//   SP <v>  目标速度，单位 count/50ms，钳 ±MAX_TARGET_FORWARD_SPEED(MS)。
+//           **接口约定：SP>0 = 后退，SP<0 = 前进**（2026-11-19 用 12/12 腿验证过方向）。
+//           2026-11-23 极性修正：内部 speedCmd 统一"正=前进"，故写入时取反（`speedCmd = -value`），
+//           回显/`?` 再取反显示接口值 —— 对用户来说方向语义与以前完全一致。
 //           只改 RAM；^ 手动通路活动时 main 会把 speedCmd 清零（两通路互斥）。
 //   MS <v>  MAX_TARGET_FORWARD_SPEED，速度指令总上限，单位 count/50ms，
 //           默认 30，钳 [0.5, 60]；改小后立即把已有 speedCmd 拉回范围内。RAM-only。
 //   SV <v>  speedKp（= 22 项里的 K），单位 deg per (count/50ms)，
-//           默认 -0.10，钳 ±0.5；改的是参数本体，SAVE 时会被一起存。
+//           默认 +0.10（**K 必须为正**才是负反馈；负值=正反馈，2026-11-23 实测 K=-0.10 摆 139mm 触发保护），
+//           钳 ±0.5；改的是参数本体，SAVE 时会被一起存。
 //   EG <v>  motionLean.errorGain（^ 手动通路的速度误差→倾角增益），
 //           单位 deg per (count/50ms)，默认 0.05，钳 [0, 0.15]。RAM-only。
 //
@@ -79,15 +82,16 @@ static bool handleTunableCommand(const char * cmd, uint8_t len, QueuedBtReply & 
     reply.println("ERR:SP/SV/EG/MS need a number");
     return true;
   }
-  // ---- SP：目标速度（count/50ms）----
+  // ---- SP：目标速度（接口：+ = 后退）----
   // 与 ^ 手动通路互斥（main 侧在 ^ 动作时清 speedCmd）；钳位见 MS。
-  // 注意饱和：速度环角修正 = K×speedError 再被 N=0.8° 限幅，
-  // |speedError| > N/|K| = 0.8/0.10 = 8 count/50ms 时立刻打满 0.8°，
-  // 所以 SP≥12 从静止起步就已经是饱和输出（SP=8 恰好是临界点）。
+  // **2026-11-23 极性修正（唯一取反点）**：内部 speedCmd 与 vehicleSpeed/vehiclePosition 统一"向前=正"，
+  //   所以这里把接口值取反写入。保持接口约定 SP>0=后退 不变；speedLoopDirection 保持 -1 不动。
+  // 注意饱和：速度环角修正 = K×speedError 再被 N=0.8° 限幅，|K|=0.10 时
+  //   |speedError| > N/|K| = 8 count/50ms 立刻打满 0.8°，SP≥12 从静止起步即饱和（SP=8 是临界点）。
   if (isSpeedCmd) {
-    speedCmd = clampf(value, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
+    speedCmd = clampf(- value, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
     reply.print("SP ok ");
-    reply.println(speedCmd, 3);
+    reply.println(- speedCmd, 3);  // 回显接口语义值（SP>0=后退）
     return true;
   }
   // ---- MS：速度指令总上限 MAX_TARGET_FORWARD_SPEED（count/50ms，RAM-only）----
@@ -102,17 +106,16 @@ static bool handleTunableCommand(const char * cmd, uint8_t len, QueuedBtReply & 
     reply.print("MS ok ");
     reply.print(MAX_TARGET_FORWARD_SPEED, 3);
     reply.print(" SP=");
-    reply.println(speedCmd, 3);
+    reply.println(- speedCmd, 3);  // 回显接口语义值（SP>0=后退）
     return true;
   }
   // ---- SV：速度环 P 增益（就是 22 项里的 K，值相同、命令不同）----
   // 单位 deg per (count/50ms)；±0.5 的钳位只防止手滑输错数量级。
-  // 实测边界：-0.02 太小（SP=8 只给 0.16°，低于破粘门槛 0.5~0.7°）；
-  //           -0.10 是当前值（SP±8 给 +43.8/-43.0mm，方向对称）；
-  //           ≥0.20 会猛冲撞翻（SV 0.20/0.30 实测 -47.9/-11.9 mm/s）。
+  // **2026-11-23 极性修正：K 必须为正**（+0.10 实测最优）；负值 = 正反馈（K=-0.10 实测摆 139mm/触发保护）。
+  // 幅值：|K|=0.02 太小（SP=8 只给 0.16°，低于破粘门槛 0.5~0.7°）；|K|=0.10 在 SP±8 给 ±43mm 对称位移。
   // 注：本命令不经过 markDirtyIfParam()，改 SV 后 PAR 里的 SAVED 仍是旧值。
   if (isSpeedKp) {
-    // 极性与大小都要试：允许 ±，限 ±0.5（SP=8 时 0.12 约合 1.0° 倾角）
+    // 幅值与极性都要试：允许 ±，限 ±0.5（SP=8 时 0.12 约合 1.0° 倾角）；负值仅供实验，会正反馈。
     speedKp = clampf(value, - 0.5f, 0.5f);
     reply.print("SV ok ");
     reply.println(speedKp, 4);
@@ -267,9 +270,9 @@ void handleLine(char * cmd, uint8_t len) {
     // SAVED=1：当前 RAM 参数与 flash 记录一致；0：改过没存（面板显示橙色提示）
     reply.print(" SAVED=");
     reply.print(savedFlag());
-    // SP 追加在 PAR 行最末尾：唯一的速度指令（count/50ms），0=停车
+    // SP 追加在 PAR 行最末尾：接口语义值（SP>0=后退，0=停车；内部 speedCmd 已取反，这里显示接口值）
     reply.print(" SP=");
-    reply.print(speedCmd, 3);
+    reply.print(- speedCmd, 3);
     // SV：速度环 P 增益（在线可调，用于定极性与标定倾角/速度）
     reply.print(" SV=");
     reply.print(speedKp, 4);
