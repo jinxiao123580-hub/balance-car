@@ -184,16 +184,19 @@ if (fabsf(acceleration) < MAX_ACCEL) pitch_integral = next_integral;  // 抗饱�
 
 | 共同点 | Wangshucai | kamilpinas | kairobyte | lgitrt | 我们 |
 |---|---|---|---|---|---|
-| 速度/位置指令 → **积分或位置斜坡** | ✅ 加进积分器 | ✅ `set_pos=pos+v*0.05` | —（角度环 PI） | ✅ `ref_pos+=v*dt` | ❌ 直接 `K*err` |
-| 速度环**带积分** | ✅ Ki=0.7 | ✅ K5 位置积分 | ✅ ki | ✅ | ❌ I=0 |
-| **最小速度/死区补偿** | — | — | ✅ `MIN_SPEED` | — | ❌ 无 |
+| 速度/位置指令 → **积分或位置斜坡** | ✅ 加进积分器 | ✅ `set_pos=pos+v*0.05` | —（角度环 PI） | ✅ `ref_pos+=v*dt` | ✅ 已实现（v2 位置斜坡+前馈，2026-11-20；默认 X=0 暂关） |
+| 速度环**带积分** | ✅ Ki=0.7 | ✅ K5 位置积分 | ✅ ki | ✅ | ✅ 已实现（I 须与 K 同号、量级≈K/τ；默认 0 暂关） |
+| **最小速度/死区补偿** | — | — | ✅ `MIN_SPEED` | — | ✅ 已实现（`MIN_HZ`；默认 0 暂关，待实测恢复） |
 | 限幅在**电机输出/速度增量** | ✅ ±5000 PWM | ✅ ±0.3 m/s | ✅ ±MAX_COMMAND | ✅ ±MAX_ACCEL | ⚠️ 在"目标角修正"上 `N=0.8°` |
 | 位置反馈来源 | 编码器 | **步数**（无编码器） | — | AS5600 | 编码器 |
 
 **一句话**：四个能跑的工程里，**没有一个**是"速度误差 × P 直接变成倾角偏置、然后被 0.8° 卡死"的结构。
 它们要么把速度指令积成位置参考（kamilpinas/lgitrt），要么让积分器扛住摩擦（Wangshucai），要么给输出加最小速度（kairobyte）。
 
-**我们的结构缺了"能把速度指令变成持续倾角"的那一层**，所以只可能"点动"。
+**现状（2026-11-23 更正）**：上面这三层（速度指令→位置斜坡、速度环积分、最小速度）在我们的
+`feature/motion-v2` 里**都已实现**（`cascade.cpp` 位置斜坡+前馈+PI、`motor.cpp` MIN_HZ），不再是"缺层"。
+当前限制是 **测速假速度未解决 + 默认值已回保守基线**（X=0 / I=0 / MIN_HZ=0，待稳定性阶段逐项打开验证），
+所以暂时仍表现为"点动"。
 
 ---
 
@@ -216,7 +219,9 @@ if (cmd != 0.0f && fabsf(cmd) < MIN_HZ) cmd = (cmd > 0 ? MIN_HZ : -MIN_HZ);
 // 结构已有（speedKi/speedIntegral/条件积分/抗饱和都在），只需放开 I 并给初值
 // 仿 Wangshucai：速度环 = P*err + I*∫err，输出仍走 N 限幅
 K = -0.02~-0.03;   // 先按 N/|K| ≥ 满速误差 选 K（30 count/50ms → |K|≤0.027）
-I = 0.2~0.5;       // 从 P 的 10~20% 起（ROCKO 说最多可到 80%）
+// I 必须与 K 同号；量级 ≈ K/τ（τ=1~3s，K=-0.10 → I≈-0.03~-0.10）。
+// 本工程积分每 100Hz 累加 err*0.01，1s 累加量≈err，故 I 项≈I*err（与 K*err 同量纲）。
+// 反号（如 K=-0.10、I=+0.01）会让积分与 P 反向 → 极限环/稳态反向（2026-11-19 踩过的就是这个坑）。
 ```
 - 预期：稳态不再归零，能维持一个小巡航速度；
 - 风险：I 会重新引入极限环（我们 11-19 踩过），**必须先配合补丁 A 和更小的 K**，并在非饱和区验证。
@@ -225,10 +230,12 @@ I = 0.2~0.5;       // 从 P 的 10~20% 起（ROCKO 说最多可到 80%）
 文件：`cascade.cpp` + `speed_est.cpp`
 ```c
 // 每 10ms：
-targetPosition += speedCmd / 50.0f;                 // speedCmd 单位 count/50ms → count
+targetPosition += speedCmd * 0.2f;   // ×0.2 = 10ms/50ms（**不是 /50**；SP=30 → 6 count/10ms = 600 count/s）
 float velCmd = positionKp * (targetPosition - vehiclePosition);   // 位置→速度
 velCmd = clamp(velCmd, -MAX_VEL_CMD, MAX_VEL_CMD);
 speedError = velCmd - vehicleSpeed;
+// 实际实现（2026-11-23）：位置环只修残差 trim = clamp(positionKp*posErr, ±Y)，
+// velCmd = clamp(speedCmd + trim, ±MS)（速度前馈），见 control/cascade.cpp::outerLoop。
 ```
 - 预期：连续巡航、可停在指定位置；这正是我们 `X/Y/M` 位置环已经有雏形但没启用的东西；
 - 风险：位置环超调、目标位置积分漂移；需要限幅与死区。

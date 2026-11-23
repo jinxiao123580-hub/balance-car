@@ -15,16 +15,19 @@
 //    现在速度环只改目标倾角，不再直接叠加 STEP 频率。）
 int speedLoopDirection = - 1;  // 2026-09-02 1→-1：架空实测定反。原=轮只往单方向转；翻号后=轮来回正反转（方向盘反）
 // 经典速度PI外环（改目标角）：speedAngleCorrection 叠加到目标平衡角，让车倾斜以移动。
-// speedKp：速度环 P 增益（面板 K / SV 命令在线可调）｜ 单位 deg/(count/50ms) ｜ 默认 -0.03（v2）。
+// 2026-11-23 Phase A（L6）：以下默认值回到 2026-11-19 已验证的保守基线（v2 的 I=-0.30+N=2.0 组合
+//   在 2026-11-20 实测直接翻车）。**闪存里已有 SAVE 记录时这些默认值不生效**（开机 paramsBoot 会用
+//   记录覆盖 RAM）；影响面仅：新刷固件 / 擦除 flash / 发 DEF 命令。
+// speedKp：速度环 P 增益（面板 K / SV 命令在线可调）｜ 单位 deg/(count/50ms) ｜ 默认 -0.10（Phase A 回保守基线）。
 // 整定依据：-0.02 太小（SP=8 只给 0.16°，低于静摩擦破粘 0.5~0.7°）；-0.10 在 SP±8 给 ±43mm 对称位移；
 //   >=0.20 会猛冲撞翻。写：panel K/SV/LOAD/DEF ｜ 读：outerLoop 100Hz。
-float speedKp = - 0.03f;  // v2：K 缩小让线性区覆盖满速（N/|K| = 2.0/0.03 ≈ 67 count/50ms）；负号=正确方向。
+float speedKp = - 0.10f;  // Phase A 回已实测基线（2026-11-19：SP±8 对称 ±43.8/−43.0mm）；负号=正确方向。
 // 2026-11-19：−0.02 太小（SP=8 只产生 0.16°，低于破粘门槛 0.5~0.7°），
 // 实测 −0.10 在 SP±8 下给出 +43.8/−43.0mm 的对称位移（2% 差）。
 // 上限：≥0.20 会猛冲撞翻（SV 0.20/0.30 实测 −47.9/−11.9mm/s）。
-// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 -0.30（v2，符号与 K 同）｜
+// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（Phase A 暂关；符号约定见下）｜
 //   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
-float speedKi = - 0.30f;  // v2：启用速度环积分（幅值 0.30）。**I 必须与 K 同号**（K=-0.03、I=-0.30）。
+float speedKi = 0.0f;  // Phase A 回保守基线：I 暂关。**I 必须与 K 同号**（如 K=-0.10 → I 应为负）。
 //   原因：本车 speedLoopDirection=-1 是"极性约定"，P/I/D 三项相加后整体乘 -1；只有 I 与 K 同号，
 //   积分项才与 P 同向（I 项与 P 项一起被 dir 翻号）。I 反号会让积分把车往反方向推，host 仿真已复现发散。
 //   历史：2026-11-19 试过"加 I 变极限环/稳态反向"，那次用的是 I=+0.01/+0.02 而 K=-0.10（两者反号）——
@@ -32,11 +35,11 @@ float speedKi = - 0.30f;  // v2：启用速度环积分（幅值 0.30）。**I �
 // speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
 //   注意不要与直立环 balanceKd 混淆：本值作用在 speedErrorDotFilt 上，单位差一个时间量纲。
 float speedKd = 0.0f;
-// MAX_SPEED_ANGLE（N）：速度修正目标角硬限幅 ｜ 单位 deg ｜ 默认 2.0（v2；旧 0.8 是旧结构的稳定边界）：
+// MAX_SPEED_ANGLE（N）：速度修正目标角硬限幅 ｜ 单位 deg ｜ 默认 0.8（Phase A 回保守基线）：
 //   N=2.0 时速度误差一大外环就反向拽 2° 翻车；0.8 起步 0.96° 截到 0.8°（仍破粘）、反向最大 0.8° 拽不翻。
 //   写：panel N/LOAD/DEF ｜ 读：outerLoop 钳位、面板回显 ｜ 100Hz。
 //   饱和点：|speedAngleUnclamped|>=N 即饱和；K=-0.10 时对应 |speedError|>=N/|K|=8 count/50ms（≈14.8mm/s）。
-float MAX_SPEED_ANGLE = 2.0f;  // v2：恢复成安全限幅（配合 K=-0.03）；饱和点 |speedErr|≈67 count/50ms。
+float MAX_SPEED_ANGLE = 0.8f;  // Phase A 回保守基线（0.8° 是旧结构的稳定边界）。
 // SPEED_INTEGRAL_LIMIT（W）：速度积分累积上限 ｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
 //   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选钳位 ｜ 100Hz。
 float SPEED_INTEGRAL_LIMIT = 50.0f;  // 速度PI积分累积上限（误差×秒，非deg）
@@ -162,11 +165,11 @@ float speedErrorDotFilt = 0.0f;  // 速度误差微分阻尼：低通后的误�
 // 这一路直接读取编码器累计位置，400Hz更新，不等待50ms速度窗口。
 // ------------------------------------------------------------
 // 标准串级位置外环：位置误差先生成一个受限目标速度，不直接抢占STEP输出。
-// positionKp（X）：位置 P 外环增益 / 运动控制 v2 总开关 ｜ 单位 (count/50ms)/count ｜ 默认 0.02（原 5.0 会把静止漂移
+// positionKp（X）：位置 P 外环增益 / 运动控制 v2 总开关 ｜ 单位 (count/50ms)/count ｜ 默认 0（Phase A v2 默认关；原 5.0 会把静止漂移
 //   放大到 230counts/s）。写：panel X/LOAD/DEF ｜ 读：control::outerLoop(v2 位置环)/remote 运动计划 ｜ 100Hz。
 //   （注：上方“位置快速拉回…400Hz 直接读取编码器…立即给反向 STEP 修正”与当前实现不符：
 //    现在位置环在 remote/position_jog.cpp，只生成受限目标速度、不直接抢占 STEP；cascade 只保存参数与诊断量。）
-float positionKp = 0.02f;  // 蓝牙X：实测安全值（原 5.0 会把静止漂移放大到 230counts/s，2026-11-12 改）
+float positionKp = 0.0f;  // Phase A：v2 位置环默认关（X 0.02 打开做对比）；0 时 positionLoopActive()=false → 旧路径。
 // MAX_POSITION_RETURN_SPEED（Y）：位置环修正量(trim)限幅 ｜ 单位 count/50ms ｜ 默认 2.0(v2，≈3.7mm/s)｜
 //   写：panel Y/LOAD/DEF ｜ 读：control::outerLoop(v2 trim)/remote 运动计划 ｜ 100Hz。
 float MAX_POSITION_RETURN_SPEED = 2.0f;  // v2：位置环输出限幅 2.0 count/50ms（≈3.7mm/s），旧 0.30 太小。

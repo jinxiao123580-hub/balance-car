@@ -25,8 +25,15 @@ void correctVehicleSpeedKalman(float encoderMeasurement);
 // 编码器增量 → 滤波 → 信任门 → 原始速度 → Kalman 修正。
 // 必须在 remote::tick100() 之前调用（remote 位置/点动用 vehicleSpeed）。
 // tick100：100Hz 段入口（无参/无返回）｜ 编码器增量→count/50ms→低通→信任门→rawVehicleSpeed→Kalman 修正。
+//   2026-11-23 Phase A（L5）：末尾的 100ms 位置差分 posDiffSpeed 只做诊断/对照，**不参与控制**；
+//   估计值与位置差分"持续不一致"只累计诊断计数（`!` 可查），不再改写 vehicleSpeed。
 //   调用：main.cpp loop 每 4 个 400Hz 拍一次（100Hz/10ms），且必须在 remote::tick100() 之前（远控要用 vehicleSpeed）。
 void tick100();
+
+// 速度估计历史复位（2026-11-23 Phase A/L2）：清位置差分真值历史与不一致计数（无参/无返回）。
+//   复位后下一窗重新取基准（posDiffSeeded=false），不会把复位瞬间的位移当速度。
+//   调用：control::clearOutputDiagnostics()（故障/倒地/掉拍三条保护路径共用）｜ 事件触发。
+void resetSpeedEstimator();
 
 // 400Hz 段入口：读 IMU → 姿态 → 速度预测。成功返回 true。
 // tick400：400Hz 段入口（无参）｜ 读 IMU→姿态更新→速度预测。

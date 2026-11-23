@@ -188,15 +188,22 @@ public:
     // 追加一条记录。sc 会就地更新（找到新记录、下一个空槽）。
     // erasedAny=true 表示这次为了腾地方擦了扇区（耗时可到秒级，调用方要提前停车）。
     // save(): 追加一条记录（先把 values 打包成 Record，再写 26 个字）。
-    // 参数: port / values(=22 个 float，顺序见 params.cpp) / sc(就地更新) / erasedAny(输出)。
-    // 返回: true=写入并回读校验通过；false=任何一步失败（擦除/编程/回读不一致）。
+    // 参数: port / values(=22 个 float，顺序见 params.cpp) / sc(就地更新) / erasedAny(输出) /
+    //       allowErase(是否允许擦扇区) / eraseDeferred(输出：因禁止擦除而失败)。
+    // 返回: true=写入并回读校验通过；false=任何一步失败（禁止擦除/编程/回读不一致）。
+    // 2026-11-23 Phase A（L4）：擦 F4 的 128KB 扇区要 1~2s，会打断 400Hz 控制。运行期 SAVE 传
+    //   allowErase=false：需要擦除时**直接返回 false 并置 eraseDeferred=true**，让用户断电重启
+    //   （开机 paramStorageBoot()→prepare()/scan 时擦除是安全的，那里允许擦）。普通追加写只有 1~3ms。
     // 边界:
     //   * 没有有效记录时先擦扇区 0（可能有旧 magic/version 的垃圾记录占着，不能覆盖写）；
     //   * 本扇区写满则擦另一扇区再写，erasedAny=true（耗时可达秒级，调用方须停车）；
+    //   * allowErase=false 时上述两种需要擦除的情况都不擦、不写，直接失败；
     //   * 写完立即 memcmp 回读，避免"以为存了"；
     //   * sc.seq 单调 +1，双扇区靠它取新。
-    bool save(FlashPort& port, const float* values, Scan& sc, bool& erasedAny) {
+    bool save(FlashPort& port, const float* values, Scan& sc, bool& erasedAny,
+              bool allowErase, bool& eraseDeferred) {
         erasedAny = false;
+        eraseDeferred = false;
         const uint32_t sectors = port.sectorCount();
         if (sectors == 0 || sectors > MAX_SECTORS || values == nullptr) return false;
 
@@ -206,6 +213,10 @@ public:
         if (!sc.found) {
             // 没有有效记录时，扇区里可能还躺着旧版本的记录（例如 magic/version 变过），
             // flash 只能把 1 写成 0，直接覆盖会失败，所以先擦干净再写。
+            if (!allowErase) {
+                eraseDeferred = true;   // 运行期禁止擦扇区（1~2s 停机），让调用方回错误提示断电重启
+                return false;
+            }
             if (!port.eraseSector(0)) return false;
             erasedAny = true;
             sector = 0;
@@ -218,6 +229,10 @@ public:
             if (slot >= port.sectorSizeBytes() / sizeof(Record)) {
                 // 本扇区写满：换到另一个扇区，先擦干净
                 uint32_t other = (sector + 1u) % sectors;
+                if (!allowErase) {
+                    eraseDeferred = true;   // 同上：运行期不擦，回错误让用户断电重启
+                    return false;
+                }
                 if (!port.eraseSector(other)) return false;
                 erasedAny = true;
                 sector = other;

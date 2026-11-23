@@ -1,6 +1,7 @@
 #include "control/balance.h"
 
-#include "control/cascade.h"  // clearMotionIntegrator()：故障/保护路径清速度积分与位置参考
+#include "control/cascade.h"     // clearMotionIntegrator()：故障/保护路径清速度积分与位置参考
+#include "control/speed_est.h"  // resetSpeedEstimator()：故障/保护路径清位置差分估计历史
 
 // ============================================================
 // 全局状态定义（core/state.h 的 extern 在此落地，必须在全局作用域）
@@ -259,6 +260,11 @@ void clearOutputDiagnostics() {
   // 运动控制 v2：速度积分清零 + 位置斜坡目标锁到当前实际位置。
   // 三条保护路径（IMU 失效 / 倒地 / 掉拍）都经本函数，因此在这里统一清，后面不会用旧账推车。
   clearMotionIntegrator();
+  // 2026-11-23 Phase A（L2）：故障复位补全 —— 清 SP 速度指令与位置差分估计历史。
+  // 原来只清积分/位置参考，speedCmd 会留到恢复后第一拍继续推车；
+  // posDiff 历史（posDiffSpeed/posDiffRef/分频/不一致计数）也没有复位入口。
+  speedCmd = 0.0f;
+  resetSpeedEstimator();
 }
 
 }  // namespace control

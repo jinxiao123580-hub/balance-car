@@ -192,9 +192,9 @@ static ParamWordCommand paramWordCommand(const char * cmd, uint8_t len) {
 bool handleParamWord(const char * cmd, uint8_t len, QueuedBtReply & reply) {
   switch (paramWordCommand(cmd, len)) {
       // SAVE：把 22 项当前 RAM 值写成一条 flash 记录。
-      // 成功: "SAVED OK seq=N [sectorErased=1]"，paramSaved=true、paramDirty=false。
-      // 失败: "ERR:save failed"，paramSaved=false、paramDirty=true（保持未保存提示）。
-      // 可能擦扇区（1.1s 级停住取指）—— 所以先要求车静止。
+      // 成功: "SAVED OK seq=N"（运行期不再可能 sectorErased=1，见下），paramSaved=true、paramDirty=false。
+      // 失败: "ERR:save failed"；若因"本扇区写满/无有效记录需要擦扇区"而失败（L4），
+      //   回 "ERR:SAVE needs power-cycle (sector erase deferred)" —— 擦 128KB 扇区 1~2s 会打断控制。
       // 注意: 不保存 SP/MS/EG（它们不是 22 项），也不保存 O 之外的姿态量。
     case PARAM_WORD_SAVE:
       {
@@ -205,11 +205,16 @@ bool handleParamWord(const char * cmd, uint8_t len, QueuedBtReply & reply) {
       float values[ParamStore::PARAM_COUNT];
       paramCollect(values);
       bool erasedSector = false;
-      bool ok = ParamStore::Store().save(paramPort, values, paramScan, erasedSector);
+      bool eraseDeferred = false;
+      // 2026-11-23 Phase A（L4）：运行期 SAVE 禁止擦扇区（F4 128KB 扇区擦除 1~2s 会打断 400Hz 控制）。
+      // 普通追加写只有 1~3ms，不受影响；需要擦除时 store 直接失败并置 eraseDeferred，这里回错误。
+      bool ok = ParamStore::Store().save(paramPort, values, paramScan, erasedSector,
+                                         /*allowErase=*/false, eraseDeferred);
       paramSaved = ok;
       paramDirty = !ok;
       if (!ok) {
-        reply.println("ERR:save failed");
+        if (eraseDeferred) reply.println("ERR:SAVE needs power-cycle (sector erase deferred)");
+        else reply.println("ERR:save failed");
         return true;
       }
       reply.print("SAVED OK seq=");

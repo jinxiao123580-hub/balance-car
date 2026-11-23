@@ -319,10 +319,13 @@ void loop() {
   // 单拍耗时起点：统计 controlMaxWorkUs（接近 2500us 说明 400Hz 已跑不动）。
   uint32_t controlWorkStartUs = micros();
   // --------------------------------------------------------
-  // 读取BMI270
+  // 读取BMI270 + 400Hz 估计（唯一一次读取在 tick400() 内部）
   // --------------------------------------------------------
-  // ④ 读 IMU：分级降级，不是一刀切。
-  if (!control::readBMI270()) {
+  // ④ 读 IMU（tick400 = 读原始六轴 → 姿态 Kalman → IMU 前向加速度预测车速）：分级降级，不是一刀切。
+  // 2026-11-23 Phase A（L1）：原实现 main 先显式读一次、tick400() 内部又读一次，第二次的
+  //   返回值被丢弃 —— 400Hz 下 I2C 流量翻倍，且第二次失败时 updateAttitude() 仍用旧数据继续跑、
+  //   保护逻辑看不到。现在只保留 tick400() 这一条路径，失败计数/停机清状态逻辑不变。
+  if (!control::tick400()) {
     imuFailCount++;
     // 4a) 连续失败 <8 拍（≈20ms）：直接 return，保持上一拍的 STEP 输出不停。
     // 步进输出是定时器频率，return 不会断电；一次 I2C 抖动不该让车身顿一下。
@@ -347,15 +350,9 @@ void loop() {
   // 读成功即清零失败计数（计数器只在"连续失败"时累加）。
   imuFailCount = 0;
   // --------------------------------------------------------
-  // 控制段首：Kalman姿态 + 多源速度Kalman预测 400Hz
-  // （IMU负责快速感知“开始加速”的趋势；编码器会在外环20Hz时做绝对速度修正）
-  // （注：旧描述"编码器会在外环20Hz时做绝对速度修正"与当前实现不符，以代码为准：
-  //   编码器绝对速度修正在 100Hz 外环（400Hz÷4）的 tick100() 里做。）
-  // --------------------------------------------------------
-  // ⑤ 400Hz 估计：tick400() = 读 IMU → 姿态 Kalman → 用 IMU 前向加速度预测车速。
+  // 控制段首：Kalman姿态 + 多源速度Kalman预测（已在上面 tick400() 里完成，Phase A/L1 起不再二次读取）
   // 400Hz 只做"快预测"；编码器的绝对速度修正放在 100Hz 外环的 tick100() 里做，
   // 即"快预测 + 慢修正"（详见 control/speed_est.cpp）。
-  control::tick400();
   // --------------------------------------------------------
   // 蓝牙遥测20Hz
   // 放在倒地保护之前，这样即使触发倒地保护，
@@ -419,6 +416,9 @@ void loop() {
     lastEncoder2Count = resetCount2;
     positionZeroCount1 = resetCount1;
     positionZeroCount2 = resetCount2;
+    // 2026-11-23 Phase A（L3）：位置里程计的内部基准必须一起重置。原来只清 vehiclePosition，
+    // 下一拍 positionHold() 的 positionOdom.update() 会用旧基准把位置又算回去（等于没清）。
+    positionOdom.reset(resetCount1, resetCount2);
     vehiclePosition = 0.0f;
     // 运动控制 v2：位置斜坡目标跟着归零（上面 clearControlOutputDiagnostics() 里
     // clearMotionIntegrator() 把它锁到了"归零前"的 vehiclePosition，这里必须再同步一次）。

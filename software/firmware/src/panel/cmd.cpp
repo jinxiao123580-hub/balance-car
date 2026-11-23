@@ -319,6 +319,12 @@ void handleLine(char * cmd, uint8_t len) {
 #else
     reply.println("TMC READBACK MODE");
 #endif
+    // Phase A/L5 诊断：估计值与 100ms 位置差分的"持续不一致"统计（只读，不参与控制）。
+    // events=连续 0.5s 不一致的累计次数；lastDiff=最近一次偏差 (vehicleSpeed-posDiffSpeed) count/50ms。
+    reply.print("speedMismatchEvents=");
+    reply.print(speedMismatchEvents);
+    reply.print(" lastMismatchDiff=");
+    reply.println(lastMismatchDiff);
     return;
   }
   // 无值的单字母命令到此为止（例如只发一个 "C" 不会捕获位置，

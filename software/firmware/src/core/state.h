@@ -86,27 +86,27 @@ extern float MAX_TARGET_FORWARD_SPEED;
 // speedLoopDirection：速度误差→角度修正的符号 ｜ 无量纲 ±1 ｜ 当前 -1（2026-09-02 架空实测定反后翻号）｜
 //   写：无（常量）｜ 读：outerLoop、remote 点动方向 ｜ 100Hz。
 extern int speedLoopDirection;
-// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 -0.03（v2：让线性区覆盖
-//   满速 N/|K|≈67 count/50ms；历史 -0.10 是旧"误差直接变倾角"结构的稳定边界）｜
+// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 -0.10（Phase A 回保守基线：
+//   2026-11-19 实测 SP±8 对称 ±43mm；-0.02 太小破不了粘，>=0.20 会猛冲撞翻）｜
 //   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
 extern float speedKp;
-// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 -0.30（**I 必须与 K 同号**：
-//   本车 speedLoopDirection=-1，P/I/D 相加后统一乘 -1，反号会让积分与 P 反向；K=-0.03 同理为负）｜
-//   历史 2026-11-19 "加 I 变极限环/反向"用的是 I=+0.01/+0.02 与 K=-0.10 反号，疑为符号问题 ｜
+// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（Phase A 暂关）｜
+//   **I 必须与 K 同号**：本车 speedLoopDirection=-1，P/I/D 相加后统一乘 -1，反号会让积分与 P 反向；
+//   量级 ≈ K/τ（τ=1~3s，K=-0.10 → I≈-0.03~-0.10）｜
 //   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
 extern float speedKi;
 // speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜
 //   读：outerLoop ｜ 100Hz。
 extern float speedKd;
-// MAX_SPEED_ANGLE：速度修正目标角硬限幅（面板 N）｜ 单位 deg ｜ 默认 2.0（v2：配合 K=-0.03
-//   恢复成"安全限幅"而非工作限幅；饱和点 |speedError|>=N/|K|=67 count/50ms）｜
+// MAX_SPEED_ANGLE：速度修正目标角硬限幅（面板 N）｜ 单位 deg ｜ 默认 0.8（Phase A 回保守基线，
+//   旧结构稳定边界；K=-0.10 时饱和点 |speedError|>=8 count/50ms）｜
 //   写：panel N/LOAD/DEF ｜ 读：outerLoop 钳位 ｜ 100Hz。
 extern float MAX_SPEED_ANGLE;
 // SPEED_INTEGRAL_LIMIT：速度积分累积上限（面板 W）｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
 //   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选积分钳位 ｜ 100Hz。
 extern float SPEED_INTEGRAL_LIMIT;
 // positionKp：位置 P 外环增益（面板 X）＝运动控制 v2 的总开关 ｜ 单位 (count/50ms)/count ｜
-//   默认 0.02 ｜ X>0.0001 走 v2（位置斜坡+位置环），X=0 回退旧行为｜
+//   默认 0（Phase A：v2 默认关，X 0.02 打开做对比）｜ X>0.0001 走 v2（位置斜坡+位置环），X=0 旧行为｜
 //   写：panel X/LOAD/DEF ｜ 读：control::outerLoop（v2 位置环）、remote 运动计划 ｜ 100Hz。
 extern float positionKp;
 // MAX_POSITION_RETURN_SPEED：位置环输出（目标速度）限幅（面板 Y）｜ 单位 count/50ms ｜
@@ -308,6 +308,12 @@ extern float speedKalmanP;
 extern float speedKalmanQ;
 // speedKalmanR：当前测量噪声 ｜ 单位 (count/50ms)² ｜ 0.08/0.20 二选一 ｜ 写/读：correct ｜ 100Hz。
 extern float speedKalmanR;
+// speedMismatchEvents：估计值与 100ms 位置差分"持续不一致"（连续 0.5s）累计次数 ｜ 单位 次（uint32，只增）｜
+//   写：tick100 ｜ 读：`!` 诊断 ｜ 只统计不参与控制（Phase A/L5）。
+extern uint32_t speedMismatchEvents;
+// lastMismatchDiff：最近一次持续不一致事件时的偏差 (vehicleSpeed - posDiffSpeed) ｜ 单位 count/50ms ｜
+//   有符号 ｜ 写：tick100 ｜ 读：`!` 诊断。
+extern float lastMismatchDiff;
 // imuSpeedPredictionTrust：IMU 预测可信度 ｜ 无量纲 ｜ 1.0/0.45/0.12 三档（按加速度模长误差分档）｜
 //   写：updateAttitude 400Hz ｜ 读：predict、main 初始化 ｜ 400Hz。
 extern float imuSpeedPredictionTrust;
