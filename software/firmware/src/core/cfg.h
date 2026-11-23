@@ -206,6 +206,25 @@ const float POS_ERR_CLAMP = 60.0f;
 //   过大→低速抖动/爬行停不下来，实测从 30Hz 起逐级加。读：control::mixMotors @400Hz。
 const float MIN_HZ = 60.0f;
 
+// ============================================================
+// 速度估计修复（2026-11-23，P0 根因）：位置差分真值 + 一致性钳制 + 低速禁 IMU 积分。
+// 这四个是编译期常量，**不进 22 项参数表**（避免动 FORMAT_VERSION/闪存记录）。
+// ============================================================
+// 位置差分窗口 ｜ 单位 s ｜ 0.1 = 100ms（10 个 100Hz 拍）｜ 用 vehiclePosition 差分算低速真值：
+//   v[count/50ms] = Δcount / 窗口[s] × 0.05；窗口越长量化噪声越小、但滞后越大。
+//   读：control::tick100 ｜ 5Hz 更新（每窗一次）。
+const float POS_DIFF_WINDOW_S = 0.1f;
+// 一致性钳制容差基值 ｜ 单位 count/50ms ｜ 3.0 ｜ 估计值与位置差分偏差 > max(基值, 0.6×|差分|+2)
+//   视为"不一致"，连续 SPEED_MISMATCH_CONFIRM 次就强制拉回。读：control::tick100。
+const float SPEED_MISMATCH_TOL_BASE = 3.0f;
+// 一致性钳制确认次数 ｜ 单位 次（100ms/次）｜ 5 = 0.5s ｜ 连续不一致达到该次数才强制
+//   vehicleSpeed = posDiffSpeed 并重置速度 Kalman 协方差。读：control::tick100。
+const uint8_t SPEED_MISMATCH_CONFIRM = 5;
+// 低速段判定门限 ｜ 单位 count/50ms ｜ 3.0（≈5.5mm/s）｜ |posDiffSpeed| 低于它时关闭 IMU 积分预测
+//   （imuSpeedPredictionTrust=0），防止加速度零偏/振动被积成 ±20~29 count/50ms 的假速度
+//   （2026-11-20 实测根因）；高速段恢复 1.0。读：control::predictVehicleSpeedKalman ｜ 400Hz。
+const float IMU_TRUST_MIN_POS_SPEED = 3.0f;
+
 // SDO接地使用主地址0x68；若模块SDO拉高，应改为BMI2_I2C_SEC_ADDR(0x69)。
 // BMI270 I2C 地址 ｜ 7bit 地址 ｜ BMI2_I2C_PRIM_ADDR=0x68（SDO 脚接地）。
 const uint8_t BMI270_ADDRESS = BMI2_I2C_PRIM_ADDR;

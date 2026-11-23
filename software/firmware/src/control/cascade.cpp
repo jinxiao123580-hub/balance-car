@@ -313,6 +313,15 @@ void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy
   float speedErrDot = (speedError - speedErrorPrev) * 100.0f;
   speedErrorDotFilt = 0.7f * speedErrorDotFilt + 0.3f * speedErrDot;  // 低通滤噪声
   speedErrorPrev = speedError;
+  // --------------------------------------------------------
+  // 6b. 速度误差死区（速度估计修复 2026-11-23）
+  // --------------------------------------------------------
+  // |speedError| < SPEED_ERROR_DEADBAND(J=2.0 count/50ms) 视为 0：静止时不再追估计噪声，
+  // 避免速度环把残余噪声放大成目标角来回摆。死区与积分门控用同一个 J，口径一致。
+  // 放在 P 之前（D 项用死区前的原始误差，积分门控行为不变：|err|<J 本来也不累积）。
+  if (fabsf(speedError) < SPEED_ERROR_DEADBAND) {
+    speedError = 0.0f;
+  }
   speedPContribution = speedKp * speedError;
   float speedDContribution = speedKd * speedErrorDotFilt;
   // 条件积分 + 抗饱和：禁止在外环无权限或输出继续撞向N限幅时累积。

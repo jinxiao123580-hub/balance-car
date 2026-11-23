@@ -80,6 +80,25 @@ float speedKalmanQ = SPEED_KALMAN_Q_BASE;
 // speedKalmanR：当前测量噪声 ｜ 单位 (count/50ms)² ｜ 0.08/0.20 二选一 ｜ 写/读：correct ｜ 100Hz。
 float speedKalmanR = SPEED_KALMAN_R_LOW_SPEED;
 
+// ============================================================
+// 速度估计修复（2026-11-23）：位置差分真值 + 一致性钳制（本文件内部状态，不进 state.h）
+// ============================================================
+// posDiffSpeed：位置差分速度（低速真值）｜ 单位 count/50ms ｜ 每 100ms 用 vehiclePosition 差分更新，
+//   一阶低通 α=0.5（等效 5Hz 更新）｜ 写：tick100 ｜ 读：predict（低速禁 IMU 积分）、tick100（一致性钳制）。
+static float posDiffSpeed = 0.0f;
+// posDiffRef：上一差分窗口结束时的 vehiclePosition 快照 ｜ 单位 count ｜ 写/读：tick100 ｜ 100ms 级。
+static float posDiffRef = 0.0f;
+// posDiffDivider：100ms 窗口分频计数 ｜ 单位 拍（0 ~ POS_DIFF_TICKS-1）｜ 写/读：tick100 ｜ 100Hz。
+static uint8_t posDiffDivider = 0;
+// speedMismatchCount：估计值与位置差分"连续不一致"次数 ｜ 单位 次 ｜ 写/读：tick100 ｜
+//   达到 SPEED_MISMATCH_CONFIRM 就强制 vehicleSpeed=posDiffSpeed 并重置 speedKalmanP。
+static uint8_t speedMismatchCount = 0;
+// POS_DIFF_TICKS：100ms 窗口 = 10 个 100Hz 拍（CONTROL_DT×4 = 10ms/拍）｜ 由窗口常量推出，避免两处数字打架。
+static const uint8_t POS_DIFF_TICKS = (uint8_t)(POS_DIFF_WINDOW_S / (CONTROL_DT * 4.0f));
+// POS_DIFF_JUMP_COUNT：位置跳变门限 ｜ 单位 count/窗口 ｜ 150 ｜ SP=30 也只有 60 count/100ms；
+//   超过它视为倒地/重同步导致的 vehiclePosition 归零跳变，丢弃该窗口（否则单窗会算出 250 级假速度）。
+static const float POS_DIFF_JUMP_COUNT = 150.0f;
+
 namespace control {
 
 // ============================================================
@@ -95,8 +114,17 @@ namespace control {
 // 1) 取低通加速度，|a|<IMU_SPEED_ACCEL_DEADBAND_G(0.03g) 置 0（防零偏积分成假速度）；
 // 2) Δv[count/50ms] = a[g]·trust·GAIN[(count/50ms)/(g·s)]·dt[s]，单拍限幅 ±0.02；
 // 3) vehicleSpeed += Δv；4) Q=0.20+0.0008×|balanceOutput|，P+=Q×dt（电机命令只影响 Q）。
-// 边界：trust 由 attitude 按加速度模长误差分档；P 无上限截断（靠 100Hz 修正拉回）。
+// 边界：trust 由本函数按位置差分速度重写（低速 0/高速 1.0，2026-11-23）；P 无上限截断（靠 100Hz 修正拉回）。
 void predictVehicleSpeedKalman() {
+  // --------------------------------------------------------
+  // 0. 低速段关闭 IMU 积分预测（2026-11-23 速度估计修复，P0 根因）
+  //
+  // |位置差分速度| < IMU_TRUST_MIN_POS_SPEED(3 count/50ms≈5.5mm/s) 时完全不信 IMU 积分：
+  // 加速度零偏/振动会被积成 ±20~29 count/50ms 的假速度（2026-11-20 实测），
+  // 速度环 K 遇 8 count/50ms 就饱和 → 目标角长期在 O±N 两端跳。
+  // 高速段恢复 1.0（原 attitude 的 3 档 trust 在本拍被本值覆盖，低速优先）。
+  // --------------------------------------------------------
+  imuSpeedPredictionTrust = (fabsf(posDiffSpeed) >= IMU_TRUST_MIN_POS_SPEED) ? 1.0f : 0.0f;
   // --------------------------------------------------------
   // 1. IMU只负责“短期趋势预测”
   //
@@ -167,7 +195,8 @@ void correctVehicleSpeedKalman(float encoderMeasurement) {
 // tick100：100Hz 段入口（无参/无返回）。调用：main.cpp loop 每 4 个 400Hz 拍一次（10ms），
 //   必须在 remote::tick100() 之前（远控位置/点动用 vehicleSpeed/vehiclePosition）。
 // 流程：关中断快照 encoder1/2Count → Δ（10ms）→ ×5 得 count/50ms → 一阶低通 α=0.4 →
-//   500ms 滑窗信任门（每拍 |Δ|>=1 count 记活跃）→ 按可信路合成 rawVehicleSpeed（向前=正）→ Kalman 修正。
+//   500ms 滑窗信任门（每拍 |Δ|>=1 count 记活跃）→ 按可信路合成 rawVehicleSpeed（向前=正）→ Kalman 修正 →
+//   每 100ms 位置差分速度 posDiffSpeed + 一致性钳制（2026-11-23 速度估计修复）。
 // 边界：两路都不可信时仍用 -encoderSpeed2（宁可低信也不做 2 倍放大）；静止时两路都不活跃则保持旧信任结论。
 void tick100() {
   int32_t count1;
@@ -228,6 +257,38 @@ else rawVehicleSpeed = - encoderSpeed2;
 // 得到融合速度。
 // --------------------------------------------------------
 correctVehicleSpeedKalman(rawVehicleSpeed);
+// --------------------------------------------------------
+// 4. 位置差分速度 + 一致性钳制（速度估计修复，2026-11-23）
+// --------------------------------------------------------
+// 每 100ms（10 个 100Hz 拍）用 vehiclePosition 差分算一次低速真值：
+//   v[count/50ms] = Δposition[count] / POS_DIFF_WINDOW_S[s] × 0.05[s]
+// （0.05 = 50ms 单位换算；10.8 count=1mm。窗口差分天然平均掉编码器量化噪声。）
+// 注意：vehiclePosition 由 remote::positionHold() 在 400Hz 更新（本函数之前），单位=平均编码器 count。
+if (++posDiffDivider >= POS_DIFF_TICKS) {
+  posDiffDivider = 0;
+  float deltaPos = vehiclePosition - posDiffRef;
+  posDiffRef = vehiclePosition;
+  if (fabsf(deltaPos) <= POS_DIFF_JUMP_COUNT) {
+    float windowSpeed = deltaPos / POS_DIFF_WINDOW_S * 0.05f;
+    posDiffSpeed = 0.5f * posDiffSpeed + 0.5f * windowSpeed;
+    // 一致性钳制（核心）：连续 SPEED_MISMATCH_CONFIRM 次（0.5s）估计值都偏离位置差分 → 强制拉回，
+    // 并重置协方差让下一拍重新信任编码器测量（IMU 积分假速度在这里被兜底清掉）。
+    float tol = fmaxf(SPEED_MISMATCH_TOL_BASE, 0.6f * fabsf(posDiffSpeed) + 2.0f);
+    if (fabsf(vehicleSpeed - posDiffSpeed) > tol) {
+      if (++speedMismatchCount >= SPEED_MISMATCH_CONFIRM) {
+        vehicleSpeed = posDiffSpeed;
+        speedKalmanP = 1.0f;
+        speedMismatchCount = 0;
+      }
+    } else {
+      speedMismatchCount = 0;
+    }
+  } else {
+    // 位置跳变（倒地/重同步把 vehiclePosition 归零）：重置差分参考，本窗不出速度。
+    posDiffSpeed = 0.0f;
+    speedMismatchCount = 0;
+  }
+}
 }
 
 // ============================================================
