@@ -5,13 +5,16 @@
 // 一、解析优先级（顺序就是 handleLine() 里的判断顺序，不可换）：
 //   1) 两字母运行时通路：SP / SV / EG / MS
 //      —— 必须最先拦，否则会被下面的单字母解析拆成 S+"P…"、M+"S…" 等；
-//   2) 整词命令：SAVE / LOAD / DEF
+//   2) 急停整词：ST（无参数）
+//      —— 同样必须在单字母解析之前拦，否则会被拆成 S+"T" 再被数值守卫静默丢弃；
+//      语义见 panel/cmd.cpp 的 handleEstopCommand()；
+//   3) 整词命令：SAVE / LOAD / DEF
 //      —— 同理，否则会被拆成 S+"AVE"、L+"OAD"、D+"EF" 再被数值守卫静默丢弃；
-//   3) '?' 参数回显（PAR + JOGCFG 两行）；'!' 无值=诊断信息；
-//   4) '!' 带值 = JOGCFG 配置；'~' / '&' = 位置点动帧/心跳；
+//   4) '?' 参数回显（PAR + JOGCFG 两行）；'!' 无值=诊断信息（含 SP 超时/ST 计数）；
+//   5) '!' 带值 = JOGCFG 配置；'~' / '&' = 位置点动帧/心跳；
 //      '^' / '@' = 手动俯仰/转向通路；
-//   5) 单字母参数（22 项）+ 特殊键 V（转向 Hz）、C（捕获当前位置目标）；
-//   6) 其它：值必须以数字/-/. 开头，否则整条静默忽略；未知键回 "ERR:unknown cmd"。
+//   6) 单字母参数（22 项）+ 特殊键 V（转向 Hz）、C（捕获当前位置目标）；
+//   7) 其它：值必须以数字/-/. 开头，否则整条静默忽略；未知键回 "ERR:unknown cmd"。
 //
 // 二、22 项参数（单字母，单位/默认/实测边界见 params.cpp 的逐槽注释）：
 //   P D O Z L S R B H K I N W J E X Y M F G T U
@@ -19,7 +22,8 @@
 //
 // 三、只改 RAM 的命令（断电即回编译默认值，不进 22 项参数表）：
 //   SP（speedCmd 目标速度，count/50ms）、MS（MAX_TARGET_FORWARD_SPEED 上限）、
-//   EG（^ 通路的 errorGain，deg per count/50ms）。
+//   EG（^ 通路的 errorGain，deg per count/50ms）、ST（急停：清 speedCmd + 速度积分 +
+//   位置斜坡参考，并立即停两路 STEP；不闩锁，收到新 SP 后可继续行驶）。
 //   注意 SV 写的是 speedKp —— 它本身是 22 项里的 K，会被 SAVE 保存，
 //   但 SV 走两字母通路、不经过 markDirtyIfParam()，所以改 SV 不会把 SAVED 置 0。
 //

@@ -30,6 +30,9 @@ extern float speedMeasTauS;
 // X=0（旧路径）：velCmd = targetForwardSpeed（= speedCmd，或 remote 位置保持/运动计划给出的值）。
 // 参数：jogPositionControl/jogAngleControl=远控点动调度标志；motionWasBusy=^ 运动接管标志（真则清 SP）；
 //   manualPitchBusy=手动俯仰忙；jogLeanOffset=jog 倾角 deg。
+// SP 链路超时看护（2026-11-25，R2 硬前置）：本函数开头 100Hz 检查
+//   (millis()-lastSpeedCmdMs)>=SP_CMD_TIMEOUT_MS 且 speedCmd!=0 → speedCmd=0 + clearMotionIntegrator()
+//   （时间戳由 panel SP 命令刷新；只累计 spTimeoutCount，不主动发 BLE）。
 // 调用：main.cpp 每 4 个 400Hz 拍一次（100Hz），在 remote::tick100() 之后。
 // 输出：positionSpeedTarget/targetForwardSpeed/速度误差/各项贡献/N 限幅量/speedAngleCorrection。
 void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy,

@@ -129,8 +129,19 @@ extern float turnKd;
 extern float targetForwardSpeed;
 // speedCmd：内部目标速度（唯一速度设定入口）｜ 单位 count/50ms ｜ **正=前进**（与 vehicleSpeed/vehiclePosition 同向）｜
 //   接口 `SP <v>`：v>0=后退，写入时取反；回显显示接口值 ｜ 范围 ±MAX_TARGET_FORWARD_SPEED ｜
-//   写：panel SP（取反）/MS 回钳/故障清零 ｜ 读：outerLoop ｜ 随命令更新、100Hz 检查。
+//   写：panel SP（取反）/MS 回钳/故障清零/SP 超时清零/ST 急停清零 ｜ 读：outerLoop ｜ 随命令更新、100Hz 检查。
 extern float speedCmd;
+// lastSpeedCmdMs：最近一次收到 `SP` 命令的 millis() 时刻 ｜ 单位 ms ｜ 0=上电后尚未收到过 SP ｜
+//   写：panel/cmd.cpp 的 SP 分支（每次收到 SP 都刷新，含 SP 0）｜ 读：control::outerLoop 100Hz 做 SP 超时判定 ｜
+//   判定必须用无符号差 (uint32_t)(millis()-lastSpeedCmdMs)，兼容 millis() 约 49.7 天回绕。
+extern uint32_t lastSpeedCmdMs;
+// spTimeoutCount：SP 链路超时累计触发次数 ｜ 单位 次（uint32，只增不减）｜
+//   写：control::outerLoop（100Hz，触发时 ++）｜ 读：`!` 诊断回显 ｜ 事件计数。
+//   设计上超时只累计计数、不主动发 BLE：9600 波特带宽紧张，避免失联期间刷屏。
+extern uint32_t spTimeoutCount;
+// estopCount：`ST` 急停命令累计执行次数 ｜ 单位 次（uint32，只增不减）｜
+//   写：panel/cmd.cpp 的 ST 分支 ｜ 读：`!` 诊断回显 ｜ 事件计数。
+extern uint32_t estopCount;
 // targetTurnRate：转向目标角速度 ｜ 单位 deg/s ｜ 当前恒 0（无写入者，转向环只保留结构）｜
 //   写：无 ｜ 读：updateTurn ｜ 400Hz。
 extern float targetTurnRate;

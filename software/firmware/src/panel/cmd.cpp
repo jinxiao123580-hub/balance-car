@@ -90,6 +90,9 @@ static bool handleTunableCommand(const char * cmd, uint8_t len, QueuedBtReply & 
   //   |speedError| > N/|K| = 8 count/50ms 立刻打满 0.8°，SP≥12 从静止起步即饱和（SP=8 是临界点）。
   if (isSpeedCmd) {
     speedCmd = clampf(- value, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
+    // 链路超时看护的时间戳：每收到一条 SP（含 SP 0）都刷新，control::outerLoop 100Hz 据此判 500ms 失联。
+    // SP 0 也刷新是有意的：它本身就是"停车"指令，刷新后 speedCmd==0，超时分支不会触发。
+    lastSpeedCmdMs = millis();
     reply.print("SP ok ");
     reply.println(- speedCmd, 3);  // 回显接口语义值（SP>0=后退）
     return true;
@@ -135,6 +138,42 @@ static bool handleTunableCommand(const char * cmd, uint8_t len, QueuedBtReply & 
   return true;
 }
 
+// ============================================================
+// handleEstopCommand() —— 急停命令 `ST`（无参数、整词，必须在单字母解析之前拦）
+//
+// 语义（ROS 接入规格 §6.2 的 ST；比 `SP 0` 更彻底，但不是"切断动力"）：
+//   ① speedCmd = 0 —— 立即撤销 SP 速度指令，下一拍速度环目标即 0（含 v2 位置前馈）；
+//   ② control::clearMotionIntegrator() —— 清速度积分 + 位置斜坡参考锁到当前 vehiclePosition
+//      + 速度测量低通复位（与故障路径**同一个函数**，本文件不重复定义清零逻辑）；
+//   ③ control::stopBothMotors() —— 两路 STEP 立即停；下一拍直立 PD 会重新接管以保持平衡，
+//      所以车会"原地站住"而不是断电倒下（DRV8825/TMC 停 STEP 时仍保持电流）。
+//   ④ estopCount++ + 回显 "ST ok"（只累计计数，不主动刷 BLE；`!` 诊断可读）。
+// 与 SP 的关系：ST 是命令级瞬时急停，**不闩锁**；收到新的 SP 后按新速度正常行驶。
+// 边界：允许前导空格/TAB，大小写不敏感；带参数（"ST 1"）回 ERR:ST takes no argument；
+//       不是以 S T 开头的整词返回 false，交回后面通路（不会抢 SP/SV/SAVE 等）。
+// ============================================================
+static bool handleEstopCommand(const char * cmd, uint8_t len, QueuedBtReply & reply) {
+  uint8_t lead = 0;
+  while (lead < len && (cmd[lead] == ' ' || cmd[lead] == '\t'))++lead;
+  if (len < lead + 2) return false;
+  const char a = (char) toupper((unsigned char) cmd[lead]);
+  const char b = (char) toupper((unsigned char) cmd[lead + 1]);
+  if (a != 'S' || b != 'T') return false;
+  // 第三字符起必须全是空白（行尾）：防止把 "STOP"/"STX" 误当急停。
+  uint8_t i = lead + 2;
+  while (i < len && (cmd[i] == ' ' || cmd[i] == '\t' || cmd[i] == '\r' || cmd[i] == '\n'))++i;
+  if (i != len) {
+    reply.println("ERR:ST takes no argument");
+    return true;
+  }
+  speedCmd = 0.0f;                   // ① 撤销速度指令（内部正=前进；0=停车）
+  control::clearMotionIntegrator();  // ② 清速度积分 + 位置斜坡参考锁到当前位置
+  control::stopBothMotors();         // ③ 两路 STEP 立即停（下一拍直立 PD 重新接管保持平衡）
+  estopCount++;                      // ④ 事件计数（不主动发 BLE）
+  reply.println("ST ok");
+  return true;
+}
+
 // poll() —— 字节流拼行。
 // 参数: 无。返回: void。调用者: main.cpp loop() 每圈（≥400Hz）。
 // 边界: 每次最多消费 32 B（readBudget）；'\n' 或 '\r' 都算行结束；
@@ -164,7 +203,7 @@ void poll() {
 //       数值非法回 ERR，未知键回 ERR:unknown cmd，非数字开头的残余单字母命令静默忽略。
 //
 // 分发顺序（不可调换，否则命令会被拆坏）：
-//   两字母 SP/SV/EG/MS → 整词 SAVE/LOAD/DEF → '?' → '!' → '~'/'&' → '^'/'@'
+//   两字母 SP/SV/EG/MS → 急停整词 ST → 整词 SAVE/LOAD/DEF → '?' → '!' → '~'/'&' → '^'/'@'
 //   → 数字守卫 → 单字母 22 项 + V/C → markDirtyIfParam + 回显。
 void handleLine(char * cmd, uint8_t len) {
   QueuedBtReply reply;
@@ -172,6 +211,9 @@ void handleLine(char * cmd, uint8_t len) {
   // 两字母通路必须先拦：否则 "SP 8" 会被拆成 key='S' + 值 "P 8"（非法→静默丢弃）。
   // 注：旧注释写的是"先拦 TF/TB/EG"，TF/TB 是历史命令，当前实现只拦 EG/SP/SV/MS。
   if (handleTunableCommand(cmd, len, reply)) return;
+  // 急停 ST：无值整词命令，必须在单字母解析（key='S'）之前拦；否则 "ST" 会被拆成
+  //   S+"T" 然后被数值守卫静默丢弃。放在 SP/SV/MS 之后（前两个字符相同不会互相误命中）。
+  if (handleEstopCommand(cmd, len, reply)) return;
   // 整词命令先拦截：SAVE/LOAD/DEF 没有数值，若走下面的"key + 值"解析会被
   // 拆成 S+"AVE"、L+"OAD"、D+"EF" 然后被数值守卫静默丢弃。
   if (handleParamWord(cmd, len, reply)) return;  // SAVE / LOAD / DEF
@@ -328,6 +370,15 @@ void handleLine(char * cmd, uint8_t len) {
     reply.print(speedMismatchEvents);
     reply.print(" lastMismatchDiff=");
     reply.println(lastMismatchDiff);
+    // 链路安全看护（2026-11-25）：SP 超时次数 / 最近一次 SP 距今 ms（上电后未收到=none）/ ST 急停次数。
+    // 超时与急停都只累计计数、不主动发 BLE，9600 波特带宽只按需回显（本行是 `!` 命令触发的）。
+    reply.print("spWatchdog: timeoutCount=");
+    reply.print(spTimeoutCount);
+    reply.print(" spAgeMs=");
+    if (lastSpeedCmdMs != 0) reply.print((unsigned long)(millis() - lastSpeedCmdMs));
+    else reply.print("none");
+    reply.print(" estopCount=");
+    reply.println(estopCount);
     // 符号链自检（task-15）：print 期望链（SP=+8）与实际值，物理标定时看 actual 那一半。
     // 期望：SP>0(后退) → speedCmd=-8 → leanFF=BODY_FORWARD_SIGN*kLeanFF*(-8) → targetO 符号=leanFF 符号。
     {

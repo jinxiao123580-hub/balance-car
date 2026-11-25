@@ -118,8 +118,16 @@ float targetForwardSpeed = 0.0f;
 // speedCmd：内部目标速度（唯一速度设定入口）｜ 单位 count/50ms ｜ **正=前进**（与 vehicleSpeed/vehiclePosition 同向）｜
 //   接口约定：面板 `SP <v>` 的 v>0=后退；SP 处理时取反写入本变量（2026-11-23 极性修正），回显/`?` 再取反显示接口值。
 //   与 ^ 手动通路互斥：^ 活动时被清零。范围 ±MAX_TARGET_FORWARD_SPEED ｜
-//   写：panel SP 命令（取反）、MS 收缩时回钳、故障清零 ｜ 读：outerLoop ｜ 100Hz。
+//   写：panel SP 命令（取反）、MS 收缩时回钳、故障清零、SP 链路超时清零、ST 急停清零 ｜ 读：outerLoop ｜ 100Hz。
 float speedCmd = 0.0f;
+// lastSpeedCmdMs：最近一次收到 SP 命令的 millis() 时刻（SP 超时看护用）｜ 单位 ms ｜ 0=上电后未收到过。
+//   写：panel/cmd.cpp 的 SP 分支（每次 SP 刷新，含 SP 0）｜ 读：outerLoop 100Hz 超时判定 ｜
+//   判定用无符号差 (uint32_t)(millis()-lastSpeedCmdMs)，兼容 millis() 约 49.7 天回绕。
+uint32_t lastSpeedCmdMs = 0;
+// spTimeoutCount：SP 链路超时累计次数（只增）｜ 写：outerLoop 超时分支 ｜ 读：`!` 诊断（不主动发 BLE）。
+uint32_t spTimeoutCount = 0;
+// estopCount：ST 急停累计执行次数（只增）｜ 写：panel ST 命令 ｜ 读：`!` 诊断。
+uint32_t estopCount = 0;
 // ============================================================
 // 目标角阶跃测试
 //
@@ -261,6 +269,19 @@ bool positionLoopActive() {
 //   manualPitchBusy=手动俯仰忙；jogLeanOffset=点动倾角 deg。
 void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy,
                bool manualPitchBusy, float jogLeanOffset) {
+  // ---- SP 链路超时看护（2026-11-25，ROS 接入 R2 硬前置）----
+  // 谁写时间戳：panel/cmd.cpp 的 SP 分支（每次收到 SP 都刷新，含 SP 0 = 正常停车，不触发）。
+  // 谁检查：本函数 100Hz（main loop 每 4 个 400Hz 拍一次）⇒ 实际触发延迟 SP_CMD_TIMEOUT_MS+0~10ms。
+  // 触发条件：≥500ms 无新 SP **且** speedCmd != 0（只在确实要求运动时判，静止/SP=0 不会误触发）。
+  // 动作：speedCmd=0 + clearMotionIntegrator() —— 与故障路径同一语义（清速度积分 + 位置斜坡锁到
+  //   当前 vehiclePosition + 速度测量低通复位），**不要**在这里重复实现清零逻辑。
+  //   只清 speedCmd 不够：v2 路径里位置环的旧斜坡/积分还会继续推车。
+  // 不在此处发 BLE：只累计 spTimeoutCount，由 `!` 诊断读取（9600 波特带宽紧张，失联期间不刷屏）。
+  if (speedCmd != 0.0f && (uint32_t)(millis() - lastSpeedCmdMs) >= SP_CMD_TIMEOUT_MS) {
+    speedCmd = 0.0f;
+    clearMotionIntegrator();   // 速度积分清零 + 位置斜坡锁到当前 vehiclePosition
+    spTimeoutCount++;
+  }
   // ---- SP 速度指令：唯一的速度设定入口 ----
   // 与 ^ 手动通路互斥：^ 正在动作时清掉 SP，避免两套通路同时写目标速度。
   if (motionWasBusy) {
