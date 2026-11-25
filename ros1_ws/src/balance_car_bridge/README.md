@@ -169,9 +169,18 @@ rostopic hz /imu                   # 预期 ≈4 Hz（G 帧速率）
 rostopic hz /odom                  # 预期 ≈4 Hz
 rostopic echo /odom -n1            # pose.position.x 单位 m；twist.linear.x 单位 m/s
 rostopic echo /balance_car/state -n1
-rosrun tf tf_echo odom base_link   # 应看到 translation.x 变化、rotation 恒单位四元数
+rostopic hz /tf                    # 预期 ≈4 Hz（odom -> base_link）
+rostopic echo -n1 /tf              # 应看到 frame_id: odom / child_frame_id: base_link；
+                                   # translation.x 随车速变化、rotation 恒单位四元数
 rosbag record -O /tmp/r1.bag /imu /odom /balance_car/state /tf
 ```
+
+> **为什么这里不用 `rosrun tf tf_echo`**：Jetson 18.04 / Melodic 只装了 `ros-melodic-tf2`，
+> `tf` 包（含 `tf_echo`）未安装，`rosrun tf tf_echo odom base_link` 会直接报
+> `[rospack] Error: package 'tf' not found`（2026-11-25 实测）；`tf2_echo` 属 `tf2_tools`，默认也没装。
+> 所以默认验收路径用 `rostopic hz/echo /tf` 即可，**不需要装任何包**。
+> 如需 `tf_echo` 交互式持续查看：装 `ros-melodic-tf2-tools` 后用
+> `rosrun tf2_tools tf2_echo odom base_link`（或装 `ros-melodic-tf` 用 `rosrun tf tf_echo odom base_link`）。
 
 `/balance_car/state` 数组布局（`node.STATE_LAYOUT`）：
 `[pitch_deg, target_balance_angle_deg, vehicle_speed_mm_s, final_balance_output_hz,
@@ -324,7 +333,8 @@ python  -m pytest test/test_protocol.py -v
   确认首行日志里的 Python 版本、`串口已连接`、`统计：行/坏行`。
 * **方向标定**：先垫起车，`rostopic pub /cmd_vel ... linear.x: 0.001` 看 SP 符号与轮子方向，
   确认固件 `BODY_FORWARD_SIGN` 后再落地；同时核对 pitch 符号与 ROS REP-103。
-* **验收留证**：`rostopic hz/echo`、`tf_echo`、拔插 USB 看自动重连、`rosbag record` 存证。
+* **验收留证**：`rostopic hz/echo`（tf 用 `rostopic hz/echo /tf`，本机无 `tf`/`tf2_tools` 包，见 §4）、
+  拔插 USB 看自动重连、`rosbag record` 存证。
 * **数据率**：R2 起用协议 v1 二进制帧（G 帧带陀螺/加速度或提高帧率 + CRC），
   把 `/imu` 从 R1 的 1 Hz 角速度提到 20~50 Hz；否则 `/imu` 角速度永远 1 Hz。
 * **固件版本**：R1 v0.2 适配固件 v0.3（commit `8727178`，含 `ST` 与 SP 500ms 超时）。

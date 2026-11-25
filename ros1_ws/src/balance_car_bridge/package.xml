@@ -21,7 +21,9 @@
   <depend>std_srvs</depend>
   <depend>tf2_ros</depend>
 
-  <!-- 验收用 `rosrun tf tf_echo odom base_link`；只运行期需要，不参与编译。 -->
+  <!-- 可选工具：装 ros-melodic-tf 后可用 `rosrun tf tf_echo odom base_link` 交互查看 TF。
+       默认验收路径改成 `rostopic hz /tf` + `rostopic echo -n1 /tf`，不需要本包
+       （2026-11-25 实测 Jetson 只装了 ros-melodic-tf2，tf 未安装）；只运行期需要，不参与编译。 -->
   <exec_depend>tf</exec_depend>
   <!-- 串口双解释器路径：Melodic 官方二进制是 Python 2.7 -> python-serial；
        若使用 Python 3（源码构建 rospy）-> python3-serial。 -->
