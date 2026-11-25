@@ -1,0 +1,42 @@
+# balance_car_bridge 默认参数（ROS 1 Melodic，私有参数 ~name 的默认值）
+#
+# 用法：
+#   roslaunch balance_car_bridge bridge.launch                      # 读本文件
+#   roslaunch balance_car_bridge bridge.launch baud:=9600           # 命令行覆盖
+#   rosrun balance_car_bridge balance_car_bridge_node.py _port:=/dev/ttyTHS1
+#
+# 注意：本文件顶层键必须等于节点名 balance_car_bridge（私有参数命名空间），
+#       否则 ~port 等参数读不到、会退回代码内默认值。
+balance_car_bridge:
+  # --- 串口 -------------------------------------------------------------
+  # Jetson 40-pin 排针 UART1 通常是 /dev/ttyTHS1；USB-TTL 适配器是 /dev/ttyUSB0。
+  port: /dev/ttyUSB0
+  # 9600 8N1 —— 与当前固件（software/firmware/src/core/cfg.h 的 BT_BAUD，USART3/JDY-23 链路）一致。
+  # 未来改有线 UART 并同步把 cfg.h 的 BT_BAUD 改成 115200 后，这里再改成 115200。
+  baud: 9600
+
+  # --- 坐标系 -----------------------------------------------------------
+  frame_id: base_link
+  odom_frame: odom
+
+  # --- 发布节拍 ---------------------------------------------------------
+  # rospy.Timer 频率；须 >= 遥测帧速率（D 1Hz + G 4Hz = 5Hz），否则队列丢帧。
+  publish_rate: 20.0
+
+  # --- 无车回放 ---------------------------------------------------------
+  # 非空时不开串口，改订阅该话题上的 std_msgs/String（每行一条遥测文本），
+  # 配合 tools/replay.py 使用。
+  input_topic: ""
+
+  # 串口打开/读失败后的重连退避，秒（日志按 5s 节流）。
+  reconnect_backoff: 1.0
+
+  # --- 速度命令通路 /cmd_vel → 固件 SP --------------------------------
+  cmd_vel_topic: /cmd_vel
+  # 多久没有 /cmd_vel 就发一次 SP 0（看门狗），秒。
+  cmd_vel_timeout: 0.5
+  # 命令下发最高频率（Hz）：9600 波特下遥测+命令共用一条 TX，命令必须节流。
+  cmd_vel_rate: 10.0
+  # SP 限幅，单位 count/50ms（固件接口：SP>0=后退）。
+  # SP=8 ≈ 14.8 mm/s，是固件实测的临界起步档；不要盲目放大（默认上限 30）。
+  max_sp: 8.0

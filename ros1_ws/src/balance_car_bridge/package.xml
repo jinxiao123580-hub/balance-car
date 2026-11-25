@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>balance_car_bridge</name>
+  <version>0.1.0</version>
+  <description>
+    STM32F407 平衡车牌串口 ASCII 遥测（D 帧 1Hz / G 帧 4Hz）到 ROS 1 Melodic 的桥。
+    阶段 R1：/imu、/odom、/tf(odom->base_link)、/balance_car/state 遥测发布，
+    外加最小速度命令通路（/cmd_vel -> 固件 SP、0.5s 看门狗、~estop）。
+    不改固件；协议解析器为纯标准库、Python 2.7/3.6 通用。
+  </description>
+  <maintainer email="maintainer@example.invalid">balance-car-showcase</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <depend>rospy</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>tf2_ros</depend>
+
+  <!-- 验收用 `rosrun tf tf_echo odom base_link`；只运行期需要，不参与编译。 -->
+  <exec_depend>tf</exec_depend>
+  <!-- 串口双解释器路径：Melodic 官方二进制是 Python 2.7 -> python-serial；
+       若使用 Python 3（源码构建 rospy）-> python3-serial。 -->
+  <exec_depend>python-serial</exec_depend>
+  <exec_depend>python3-serial</exec_depend>
+
+  <test_depend>python-pytest</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>catkin</build_type>
+  </export>
+</package>

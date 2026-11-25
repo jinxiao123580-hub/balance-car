@@ -1,0 +1,43 @@
+<launch>
+  <!--
+    balance_car_bridge —— ROS 1 Melodic 串口桥（R1：遥测 + 最小速度命令）
+
+    用法:
+      roslaunch balance_car_bridge bridge.launch
+      roslaunch balance_car_bridge bridge.launch port:=/dev/ttyTHS1 baud:=9600
+      roslaunch balance_car_bridge bridge.launch input_topic:=/balance_car/replay_lines
+
+    参数优先级：本文件 launch-arg 默认值 < config/bridge.yaml < 命令行 arg:=value
+    （先 rosparam 载入 yaml，再用节点私有 <param> 覆盖；节点名必须是 balance_car_bridge，
+      yaml 顶层键与私有参数命名空间都按这个名字对齐。）
+  -->
+  <arg name="port" default="/dev/ttyUSB0"/>
+  <!-- 9600 与当前固件 cfg.h 的 BT_BAUD 一致；改有线 UART/115200 时固件与这里要同步改 -->
+  <arg name="baud" default="9600"/>
+  <arg name="frame_id" default="base_link"/>
+  <arg name="odom_frame" default="odom"/>
+  <arg name="publish_rate" default="20.0"/>
+  <arg name="input_topic" default=""/>
+  <arg name="reconnect_backoff" default="1.0"/>
+  <arg name="cmd_vel_topic" default="/cmd_vel"/>
+  <arg name="cmd_vel_timeout" default="0.5"/>
+  <arg name="cmd_vel_rate" default="10.0"/>
+  <arg name="max_sp" default="8.0"/>
+
+  <rosparam command="load" file="$(find balance_car_bridge)/config/bridge.yaml"/>
+
+  <node name="balance_car_bridge" pkg="balance_car_bridge"
+        type="balance_car_bridge_node.py" output="screen">
+    <param name="port" value="$(arg port)"/>
+    <param name="baud" value="$(arg baud)"/>
+    <param name="frame_id" value="$(arg frame_id)"/>
+    <param name="odom_frame" value="$(arg odom_frame)"/>
+    <param name="publish_rate" value="$(arg publish_rate)"/>
+    <param name="input_topic" value="$(arg input_topic)"/>
+    <param name="reconnect_backoff" value="$(arg reconnect_backoff)"/>
+    <param name="cmd_vel_topic" value="$(arg cmd_vel_topic)"/>
+    <param name="cmd_vel_timeout" value="$(arg cmd_vel_timeout)"/>
+    <param name="cmd_vel_rate" value="$(arg cmd_vel_rate)"/>
+    <param name="max_sp" value="$(arg max_sp)"/>
+  </node>
+</launch>
