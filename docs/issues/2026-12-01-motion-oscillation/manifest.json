@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-01",
+  "tested_firmware": "20261201V",
+  "profile": 9,
+  "elf_sha256": "237a57903f7ae82f12aec8b1f6088fb0961e02535b655b79b3d364f5a39b0e34",
+  "scope": "Selected latest boot from appended recordings; diagnostic source excerpts, not a standalone build or known-good firmware.",
+  "data_sha256": {
+    "run4-fast.csv": "42c9002a697d5a94a82823bc24b77a21365206f483bb7c6b6ccb1dc8358d9540",
+    "run4-full.csv": "72a0c8c48ce4d17c5cb87a74a2f2b288ce1b581eff34cc9d1e42cd5e4fc8f6ba"
+  },
+  "source_sha256": {
+    "attitude.cpp": "10ded217681e9346d3e36140aaedaa57c69dbb0f1480008802180ff1b8538bca",
+    "balance.cpp": "ba30fff371c170fc7688cfdd02860d2a5a344b9a4e7a989191fa07ba7e5ed1be",
+    "cascade.cpp": "d318a12646bc60f0bf7c4935f549845782917c33726622882f57d33953da93a2",
+    "imu.cpp": "370bcc022c3d64330333637ae8e48810e417cad0c0b092203c08e296150cc6f1",
+    "position_jog.cpp": "37ecd0e6ffc8efad44030f09fc3033a3dbc7ff54891cc1b4f81da3a65300d341",
+    "position_jog.h": "da8536fd1f375302b2d7aad61519abb3549b675e8373f54c0c479860de731196",
+    "speed_est.cpp": "f0fe3007e052c9a5027e89b319e7f070573ec6429bd693d257cd9a129516ea10",
+    "speed_est.h": "824cd84e31e4cb24eb9af4a3bba950ca98d60c49771cefcafbff190d08d1748a",
+    "step_pid.h": "bb397031c13c5b3a1aae679f96960b7b523a441a2795fcaa00449669759800de"
+  }
+}
