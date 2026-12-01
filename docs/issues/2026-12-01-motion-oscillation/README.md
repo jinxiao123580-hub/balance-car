@@ -57,11 +57,11 @@ K在记录中多次变化，341.084秒后X从1增至10；有手推鲁棒性测�
 
 ## 当前最值得核对的两个移植细节
 
-### 1. IMU实际输出数据率尚未与控制周期闭环核实
+### 1. 更正：IMU已写入并回读400Hz，仍需观测运行中就绪状态
 
-当前 `imu.cpp` 调用SparkFun BMI270 `beginI2C`，没有显式设置/回读加速度与陀螺ODR。SparkFun v1.0.3文档标注默认加速度100Hz、陀螺200Hz，而控制器按400Hz更新。`getSensorData`读取成功不等于获得了一帧新传感器数据。应读取配置和data-ready/时间戳确认，而不是直接认定实车必然运行于默认值。
+**2026-12-01复核更正：**此前报告漏看了main.cpp的setup调用链。实际流程是initBMI270 → configureBMI270_400Hz → calibrateIMU；configure函数写入并回读ACC_CONF/GYR_CONF=0xAA。不能再用SparkFun库的默认100/200Hz推断本车实际运行数据率。此前“代码没有显式配置/回读ODR”的表述已撤回。
 
-这是本次对照他人问题新发现的具体检查项；比继续随机加D/K或把精密测距作为前置更直接。原库：[v1.0.3源码](https://github.com/sparkfun/SparkFun_BMI270_Arduino_Library/blob/v1.0.3/src/SparkFun_BMI270_Arduino_Library.cpp)。
+仍未验证的是运行中每拍数据就绪情况、读取耗时和真实测量到输出延迟。读到I2C数据不等于该拍两种传感器都有新数据；反过来，某拍DRDY缺失也不自动证明故障。后续准备仅观测计数的诊断版本，不改变400Hz配置、增益或电机使能。该诊断版本尚未烧录，不能把它的代码或检查结果当成实车结果。
 
 ### 2. B-ROBOT的速度估计含车身俯仰角速度修正
 
@@ -69,9 +69,9 @@ K在记录中多次变化，341.084秒后X从1增至10；有手推鲁棒性测�
 
 ## 希望讨论的问题 / Questions for reviewers
 
-1. Is the BMI270 ODR/data-ready handling consistent with a 400 Hz estimator and controller? What should be measured before altering gains?
+1. The setup already writes and verifies 400 Hz registers. How should runtime data-ready ratios and acquisition latency be measured before altering gains?
 2. For a motor-mounted relative encoder, what pitch-rate correction and sign follow from this robot's wheel geometry and coordinate convention?
 3. Are the velocity-to-tilt gains and the acceleration-integrating STEP actuator dynamically compatible? How can we distinguish sensor delay from mechanical/driver effects without interpreting low-rate aliases as actual vibration frequency?
 4. Which minimal, single-variable test would demonstrate useful net motion while preserving the existing upright response?
 
-下一步优先读取/验证IMU时序，再核对速度定义。保持编码器1及已有控制结构，避免同时改D、K、I、X；不继续用增益增大强迫移动。用户未要求在此次上传中修改固件或烧录。
+下一步优先观测运行中IMU就绪比例和耗时，再核对速度定义。保持编码器1及已有控制结构，避免同时改D、K、I、X；不继续用增益增大强迫移动。用户未要求在此次上传中修改固件或烧录。
