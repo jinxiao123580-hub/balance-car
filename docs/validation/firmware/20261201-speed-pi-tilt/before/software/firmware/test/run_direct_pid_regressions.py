@@ -1,0 +1,225 @@
+"""Actual PID/reference/capture functions and a nominal pendulum model; no hardware."""
+from pathlib import Path
+import re, subprocess, ast, json
+fw=Path(__file__).resolve().parents[1];src=fw/'src';repo=fw.parents[1]
+out=repo/'tmp/direct-pid-regressions';out.mkdir(parents=True,exist_ok=True)
+def read(p):return (src/p).read_text(encoding='utf-8-sig')
+def block(s,start):
+ end=s.index('{',start)+1;d=1
+ while d:d+=(s[end]=='{')-(s[end]=='}');end+=1
+ return s[start:end]
+def fn(s,name):return block(s,re.search(r'^(?:static |inline )?(?:bool|void|float) '+name+r'\(',s,re.M).start())
+def struct(s,name):return block(s,s.index('struct '+name+' {'))+';'
+def run(name,code):
+ cpp=out/(name+'.cpp');exe=out/(name+'.exe');cpp.write_text(code,encoding='utf-8')
+ subprocess.run(['C:/G++/mingw64/bin/g++.exe','-std=c++17','-O2','-Wall','-Wextra','-Werror','-static',
+                 '-I'+str(src/'control'),'-I'+str(src/'panel'),str(cpp),'-o',str(exe)],check=True)
+ p=subprocess.run([str(exe)],capture_output=True,text=True,timeout=25)
+ (out/(name+'.log')).write_text(p.stdout+p.stderr,encoding='utf-8');print(p.stdout+p.stderr)
+ assert p.returncode==0,name
+
+balance=read('control/balance.cpp');cascade=read('control/cascade.cpp');position=read('remote/position_jog.cpp')
+combined=balance+cascade
+defined=set(re.findall(r'^(?:float|int|uint\d+_t|bool)\s+(\w+)\s*=',combined,re.M))
+declarations=re.findall(r'^extern\s+(?:volatile\s+)?(float|bool|int|uint32_t|uint16_t|uint8_t|int32_t)\s+(\w+)\s*;',read('core/state.h'),re.M)
+globals_='\n'.join('extern '+t+' '+n+';' for t,n in declarations)+'\n'
+globals_+='\n'.join(t+' '+n+'{};' for t,n in declarations if n not in defined)
+cfg=read('core/cfg.h')
+constants='\n'.join(re.search(r'^const (?:float|uint32_t) '+n+r'\s*=\s*[^;]+;',cfg,re.M).group(0) for n in ['CONTROL_DT','MOTION_RAMP_DT_RATIO','POS_ERR_CLAMP','SP_CMD_TIMEOUT_MS','MAX_STEP_HZ'])
+bare=lambda s:re.sub(r'^#include[^\n]*\n','',s,flags=re.M)
+header=read('remote/position_jog.h')
+classes='\n'.join(struct(header,n) for n in ['PositionOdometry','JogArrivalWindow','PositionJog'])
+manual=struct(read('remote/manual_pitch.h'),'ManualPitchControl')
+remote=read('remote/remote_control.cpp')
+fixture=r'''
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <cctype>
+#include <initializer_list>
+#include <algorithm>
+#include <string>
+#include "step_pid.h"
+using std::isfinite;
+GLOBALS
+CONSTANTS
+uint32_t nowMs=100;uint32_t millis(){return nowMs;}
+void noInterrupts(){}void interrupts(){}
+float clampf(float x,float lo,float hi){return fmaxf(lo,fminf(x,hi));}
+struct ManualTurnControl{static float clamp(float x,float lo,float hi){return clampf(x,lo,hi);}void clear(){}bool busy(uint32_t){return false;}};
+CLASSES
+MANUAL
+PositionOdometry positionOdom;PositionJog positionJog;ManualPitchControl manualForward;ManualTurnControl manualTurn;
+bool dirty=false;
+namespace control {void outerLoop(bool,float=0);void clearMotionIntegrator();void resetSpeedEstimator(){}bool positionLoopActive();void resetWheelController();}
+namespace remote {bool isActive();void captureCurrentPositionTarget();void stopPositionJog(int);}
+BALANCE
+CASCADE
+namespace remote {
+POSITION
+REMOTE
+}
+struct QueuedBtReply{
+ std::string last;
+ template<class T>void print(T){}template<class T>void print(T,int){}
+ void println(const char*s){last=s;}template<class T>void println(T){}template<class T>void println(T,int){}
+};
+void markDirtyIfParam(char){dirty=true;}
+COMMAND
+int failures=0,checks=0;
+void check(bool ok,const char*s){++checks;if(!ok){++failures;printf("FAIL %s\n",s);}}
+bool near(float a,float b,float tolerance=.00001f){return fabsf(a-b)<tolerance;}
+void reset(){
+ balanceKp=50;balanceKd=5;balanceAngleOffset=2;speedKp=6;MAX_WHEEL_ACCEL_MPS2=4;BALANCE_OUTPUT_LIMIT_HZ=9999;
+ positionKp=1;MAX_POSITION_RETURN_SPEED=50;POSITION_DEADBAND_COUNT=.1f;MAX_TARGET_FORWARD_SPEED=30;
+ speedCmd=vehiclePosition=rampTargetCount=targetVehiclePosition=vehicleSpeed=0;
+ pitch=2;gyroPitchRate=0;encoder1Count=encoder2Count=0;encoder1Trusted=true;encoder2Trusted=false;
+ nowMs=lastSpeedCmdMs=100;positionJog=PositionJog();positionOdom.reset(0,0);manualForward.clear();
+ control::clearOutputDiagnostics();dirty=false;
+}
+'''
+parts={'GLOBALS':globals_,'CONSTANTS':constants,'CLASSES':classes,'MANUAL':manual,
+       'BALANCE':bare(balance),'CASCADE':bare(cascade),
+       'POSITION':'\n'.join(fn(position,n) for n in ['positionHold','captureCurrentPositionTarget','stopPositionJog','positionJogTick']),
+       'REMOTE':'static bool manualWasActive=false;\n'+'\n'.join(fn(remote,n) for n in ['isActive','tick','tick100','manualSpeed','resetFault']),
+       'COMMAND':fn(read('panel/cmd.cpp'),'handleTunableCommand')}
+for token,value in parts.items():fixture=fixture.replace('\n'+token+'\n','\n'+value+'\n')
+code=fixture+r'''
+int main(){
+ reset();pitch=3;control::updateBalance();
+ const float expected=50*.017453292519943295f*CONTROL_DT/.0000625f;
+ check(near(finalBalanceOutput,expected,.001f),"degree->radian->acceleration->STEP conversion");
+ check(near(targetBalanceAngle,balanceAngleOffset),"velocity feedback does not move the balance angle");
+ reset();vehicleSpeed=10;control::updateBalance();
+ check(finalBalanceOutput>0&&near(speedPContribution,6*10*20/10800.f),"backward overspeed adds the reference PID braking acceleration");
+ reset();targetForwardSpeed=10;control::updateBalance();
+ check(finalBalanceOutput>0,"forward request initially moves wheels under the centre of mass");
+ reset();pitch=32;control::updateBalance();
+ check(near(balanceAccelLimitedOutput,4)&&near(finalBalanceOutput,160,.001f),"single physical acceleration cap integrates at 400Hz");
+ BALANCE_OUTPUT_LIMIT_HZ=100;for(int i=0;i<400;i++)control::updateBalance();
+ check(near(finalBalanceOutput,100),"maximum wheel speed bounds the sole integrator");
+ pitch=-28;control::updateBalance();check(finalBalanceOutput<100,"reversal immediately releases the saturated wheel command");
+ control::clearMotionIntegrator();check(finalBalanceOutput==0&&integratedMotorSpeedCommand==0,"ST/fault reset clears the actual wheel integrator");
+ reset();vehiclePosition=108;control::outerLoop(false);
+ check(near(targetForwardSpeed,5.346f,.001f),"10mm position error uses X in 1/s and M in mm");
+ check(targetVehiclePosition==0&&rampTargetCount==0,"parking goal stays fixed after displacement");
+ vehiclePosition=-108;control::outerLoop(false);check(targetForwardSpeed<0,"reverse position correction is symmetric");
+ reset();vehiclePosition=.5f;vehicleSpeed=10;control::outerLoop(false);control::updateBalance();
+ check(targetForwardSpeed==0&&finalBalanceOutput>0,"inside position tolerance, velocity braking remains active");
+ reset();positionKp=0;speedCmd=2;control::outerLoop(false);check(targetForwardSpeed==2,"X=0 disables position hold without disabling velocity control");
+ reset();QueuedBtReply reply;handleTunableCommand("SP -2",5,reply);control::outerLoop(false);
+ check(speedCmd==2&&rampTargetCount<0&&targetForwardSpeed>=2,"SP forward sign and reference integration preserved");
+ handleTunableCommand("SP 0",4,reply);control::outerLoop(false);const float anchor=targetVehiclePosition;
+ encoder1Count=-100;remote::positionHold();handleTunableCommand("SP 0",4,reply);
+ check(targetVehiclePosition==anchor,"repeated stop heartbeats do not drag the parking anchor");
+ handleTunableCommand("SV 6",4,reply);check(speedKp==6&&dirty,"SV accepts the new SI gain and marks it dirty");
+ handleTunableCommand("SP 1junk",9,reply);check(reply.last=="ERR:invalid value","invalid motion packet is rejected atomically");
+ reset();manualForward.command(2,nowMs);remote::tick(CONTROL_DT);control::outerLoop(false,remote::manualSpeed());
+ check(near(remote::manualSpeed(),5)&&targetForwardSpeed>=5,"manual input uses the same velocity/reference controller");
+ nowMs+=400;remote::tick(CONTROL_DT);control::outerLoop(false,remote::manualSpeed());
+ check(remote::manualSpeed()==0&&near(targetVehiclePosition,vehiclePosition),"manual expiry captures one parking goal");
+ for(float delta:{108.f,-108.f,540.f,-540.f,1080.f,-1080.f,10800.f,-10800.f}){
+  reset();check(positionJog.start(1,delta,0,1,nowMs),"distance planner accepts both directions");
+  for(int i=0;i<25000&&positionJog.active;i++){
+   nowMs+=10;positionJog.heartbeat(1,nowMs);vehiclePosition=positionJog.reference;
+   positionOdom.position=vehiclePosition;bool jog=false;remote::tick100(jog);control::outerLoop(jog);
+  }
+  check(positionJog.reason==PositionJog::ARRIVED&&near(targetVehiclePosition,delta,.001f),"arrival keeps the commanded endpoint");
+ }
+ control::StepPid c;const float a400=c.update(.01f,0,0,0,50,5,6,4,1,.0025f);
+ c.reset();const float a500=c.update(.01f,0,0,0,50,5,6,4,1,.002f);
+ check(near(a400/a500,1.25f),"integrator explicitly accounts for 400 vs 500Hz");
+ c.update(NAN,0,0,0,50,5,6,4,1,.0025f);check(c.velocity==0,"invalid input cannot poison wheel state");
+
+ reset();targetForwardSpeed=-3;control::outerLoop(true);control::updateBalance();
+ printf("feedforward integration: ff=%f target=%f output=%f\n",motionFeedforwardSpeed,targetForwardSpeed,finalBalanceOutput);
+ check(motionFeedforwardSpeed==-3&&near(finalBalanceOutput,87.55556f,.001f),"distance trajectory reaches actual STEP output plus live velocity correction");
+ control::outerLoop(false);check(motionFeedforwardSpeed==0,"parking removes distance feedforward from the common controller");
+ reset();targetVehiclePosition=540;targetForwardSpeed=0;control::outerLoop(true);
+ check(motionFeedforwardSpeed==-3,"remaining distance still drives the offset after reference velocity reaches zero");
+ control::StepPid ff;
+ float out=ff.update(0,0,.005f,.005f,100,1,.1f,10,1,.0025f,.005f);
+ check(near(out,.005f),"5mm/s directly contributes 80Hz when balance correction is zero");
+ for(int i=0;i<400;i++)out=ff.update(0,0,.005f,.005f,100,1,.1f,10,1,.0025f,.005f);
+ check(near(out,.005f),"constant velocity feedforward is not repeatedly accumulated");
+ out=ff.update(0,0,0,0,100,1,.1f,10,1,.0025f,0);
+ check(near(out,0),"ending motion removes the feedforward velocity");
+ ff.update(.01f,0,0,0,100,1,.1f,10,1,.0025f,0);
+ check(ff.velocity>0,"balance correction remains live after feedforward ends");
+ check(near(ff.velocity,.0025f),"movement offset never enters the balance correction state");
+ printf("firmware PID: %d failures / %d checks\n",failures,checks);return failures?1:0;
+}
+'''
+run('firmware',code)
+
+# Nominal plant from the reference's generated mechanical model: simulation only.
+code=fixture+r'''
+int main(){
+ for(int scenario=0;scenario<4;++scenario){
+  reset();QueuedBtReply reply;handleTunableCommand("SP 0",4,reply);
+  double x=0,v=0,theta=scenario==0?.0523598776:0,omega=0,maxTilt=0;
+  double goal=scenario==1?.1:(scenario==2?-.1:0);
+  targetVehiclePosition=rampTargetCount=goal*10800;
+  for(int i=0;i<10000;++i){
+   const double dt=CONTROL_DT;
+   if(scenario==3&&i==2000){x+=.05;v+=.1;}
+   encoder1Count=-std::lround(x*10800);remote::positionHold();
+   vehicleSpeed=v*540;pitch=balanceAngleOffset+theta*57.295779513;gyroPitchRate=omega*57.295779513;
+   if(i%4==0)control::outerLoop(false);
+   control::updateBalance();
+   const double requested=finalBalanceOutput*.0000625;
+   const double actualAcceleration=(requested-v)/.035;
+   const double angularAcceleration=51.9330535*theta-5.72985343*omega-5.29569766*actualAcceleration;
+   v+=actualAcceleration*dt;x+=v*dt;omega+=angularAcceleration*dt;theta+=omega*dt;
+   maxTilt=std::max(maxTilt,std::fabs(theta));
+  }
+  printf("model %d: goal %.4fm final %.4fm speed %.5fm/s tilt %.4fdeg peak %.3fdeg\n",scenario,goal,x,v,theta*57.295779513,maxTilt*57.295779513);
+  check(std::fabs(x-goal)<.005,"nominal model reaches/restores parking position within 5mm");
+  check(std::fabs(v)<.005&&std::fabs(theta)<.01,"nominal model reaches near-zero speed and upright");
+  check(maxTilt<.35,"nominal model remains within 20deg");
+ }
+ printf("nominal model: %d failures / %d checks; not vehicle validation\n",failures,checks);
+ return failures?1:0;
+}
+'''
+run('nominal-model',code)
+
+# Real flash scanner and actual import function; no writes to hardware.
+tree=ast.parse((fw/'test/run_param_store_regressions.py').read_text(encoding='utf-8-sig'))
+store=ast.literal_eval(next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='PROGRAM' for t in n.targets)))
+store=store[:store.index('int main() {')]
+params=read('panel/params.cpp');a=params.index('static const struct ParamSlotDef');b=params.index('static float paramDefaults',a)
+helpers='#include <cctype>\nusing std::isfinite;\n'+globals_+'\n'+ '\n'.join(re.findall(r'^(?:float|int|uint\d+_t|bool)\s+\w+\s*=\s*[^;]+;',combined,re.M))
+# Conditional historical definitions were removed, so every global occurs once.
+helpers+='\nstatic constexpr float MAX_STEP_HZ=20000;\nfloat clampf(float x,float lo,float hi){return fmaxf(lo,fminf(x,hi));}\n'
+helpers+=params[a:b]+'\nstatic float paramDefaults[ParamStore::PARAM_COUNT];\n'
+# paramSlotIndexOf returns int; extract it directly.
+start=re.search(r'^static int paramSlotIndexOf\(',params,re.M).start()
+helpers+=block(params,start)+'\n'+fn(params,'paramApply')+'\n'+fn(params,'paramApplyStored')
+store=store.replace('int main() {','int main() {')+helpers+r'''
+int main(){
+ for(unsigned i=0;i<PARAM_COUNT;i++)paramDefaults[i]=*paramSlots[i].ptr;
+ for(unsigned version:{4u,5u,6u}){
+  FakePort port(4*sizeof(Record),2);Record old={};old.magic=RECORD_MAGIC;old.version=version;old.count=PARAM_COUNT;old.seq=10;
+  for(unsigned i=0;i<PARAM_COUNT;i++)old.values[i]=999;
+  old.values[paramSlotIndexOf('O')]=1.23f;
+  old.crc=crc32(&old,RECORD_PAYLOAD_BYTES);memcpy(port.raw(0),&old,sizeof(old));
+  Store st;float values[PARAM_COUNT];auto scan=st.scan(port,values);
+  assert(scan.found&&scan.version==version&&paramApplyStored(values,scan.version));
+  assert(balanceKp==50&&balanceKd==1&&speedKp==6&&MAX_WHEEL_ACCEL_MPS2==4);
+  assert(balanceAngleOffset==1&&speedKi==0&&MAX_SPEED_ANGLE==0);
+  assert(port.eraseCount==0);
+ }
+ float values[PARAM_COUNT];fill(values,0);for(unsigned i=0;i<PARAM_COUNT;i++)values[i]=paramDefaults[i];
+ values[paramSlotIndexOf('P')]=100;values[paramSlotIndexOf('K')]=.1f;
+ values[paramSlotIndexOf('D')]=5;values[paramSlotIndexOf('O')]=2;
+ assert(paramApplyStored(values,7)&&balanceKp==100&&speedKp==.1f&&balanceKd==1&&balanceAngleOffset==1);
+ values[paramSlotIndexOf('P')]=45;values[paramSlotIndexOf('O')]=-.7f;values[paramSlotIndexOf('I')]=99;
+ assert(!paramApplyStored(values,FORMAT_VERSION)&&balanceKp==45&&balanceAngleOffset==-.7f&&speedKi==0);
+ puts("PASS profile v8: v4/v5/v6 gains migrated, v7 gains preserved with D/O=1, v8 custom tuning restored; no auto-SAVE");
+}
+'''
+run('profile',store)
+print('PASS: direct PID behavior, reference/command/arrival integration, nominal model and profile migration')

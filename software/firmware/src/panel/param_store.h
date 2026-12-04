@@ -46,7 +46,10 @@ namespace ParamStore {
 constexpr uint8_t  PARAM_COUNT    = 22;   // 与面板 22 项、PAR 回显顺序一致
     // 记录格式版本：改参数顺序/语义必须 +1，否则旧记录会被当成有效值套到新语义上。
     // 2026-11-12 从 2 升到 3，作废旧记录以让新默认值（O=4.0 那一版）生效。
-constexpr uint16_t FORMAT_VERSION = 3;    // 改参数顺序/语义必须 +1（2026-11-12：+1 以作废旧记录，让 O=4.0 默认值生效）
+constexpr uint16_t FORMAT_VERSION = 9; // Speed PI -> target tilt; K/I/N have angle-domain units.
+    // Same 22-slot layout; v4/v5 import the user-requested full v6 baseline.
+constexpr uint16_t LEGACY_FORMAT_VERSION = 7;
+constexpr uint16_t OLDER_FORMAT_VERSION = 5;
     // 记录魔数 "PCH3"（小端字节序列 'P','C','H','3'），用于快速排除空白/垃圾扇区。
 constexpr uint32_t RECORD_MAGIC   = 0x50434833u;  // "PCH3"
     // 擦除态字（NOR flash 擦后全 1）。扫描时"首字 == 该值"即视为空槽，后面不再看。
@@ -123,6 +126,7 @@ public:
     // nextSlot[i] 是第 i 扇区第一个空槽（= 下次追加位置），单位=槽。
     struct Scan {
         bool     found  = false;      // 是否找到有效记录
+        uint16_t version = 0;         // selected record version (not serialized Scan data)
         uint32_t seq    = 0;          // 有效记录里的最大 seq
         uint8_t  sector = 0;          // 该记录所在扇区（新记录优先追加到这里）
         uint32_t nextSlot[MAX_SECTORS] = {};  // 每个扇区下一个可写槽
@@ -152,6 +156,7 @@ public:
                     uint32_t seq = w[2];          // 字 0=magic 1=version|count 2=seq
                     if (!out.found || seq > out.seq) {
                         out.found  = true;
+                        out.version = static_cast<uint16_t>(w[1] & 0xFFFFu);
                         out.seq    = seq;
                         out.sector = static_cast<uint8_t>(s);
                         if (values != nullptr) {
@@ -259,6 +264,7 @@ public:
         if (base == nullptr || std::memcmp(base, &rec, sizeof(rec)) != 0) return false;
 
         sc.found  = true;
+        sc.version = FORMAT_VERSION;
         sc.seq    = seq;
         sc.sector = static_cast<uint8_t>(sector);
         sc.nextSlot[sector] = slot + 1;
@@ -274,7 +280,9 @@ private:
         if (crc != w[RECORD_WORDS - 1]) return false;
         if (w[0] != RECORD_MAGIC) return false;
         // version(低 16 位) | count(高 16 位)
-        if (static_cast<uint16_t>(w[1] & 0xFFFFu) != FORMAT_VERSION) return false;
+        const uint16_t version = static_cast<uint16_t>(w[1] & 0xFFFFu);
+        if (version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION &&
+            version != OLDER_FORMAT_VERSION && version != 8 && version != 6 && version != 4) return false;
         if (static_cast<uint16_t>(w[1] >> 16) != PARAM_COUNT) return false;
         // 有限性检查：自平衡车吃到 NaN/Inf 参数会直接失控，宁可回默认值
         const float* v = reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(w) + 12);

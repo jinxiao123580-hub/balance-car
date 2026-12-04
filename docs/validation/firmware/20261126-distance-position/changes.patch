@@ -1,0 +1,615 @@
+--- before/remote/position_jog.h
++++ after/remote/position_jog.h
+@@ -140,7 +140,8 @@
+         // 合格窗判据（单位：count / count/50ms）：
+         //   |error|≤5 count（≈0.46mm）、窗均速 |v|≤1 count/50ms、窗内漂移 |pos−first|≤10 count、峰峰差 ≤60 count；
+         //   连续 2 个窗合格才返回 true（≈2s 稳定驻留，压掉"路过目标点时恰好平均为零"的假到位）。
+-        bool good=std::fabs(error)<=5 && std::fabs(sumSpeed/elapsed)<=1 &&
++        // 到位用累计位置窗口的净位移，不用瞬时融合速度；平衡摆动不等于持续行走。
++        bool good=std::fabs(error)<=5 && std::fabs((position-first)*.05f/elapsed)<=1 &&
+             std::fabs(position-first)<=10 && high-low<=60;
+         goodWindows=good ? goodWindows+1 : 0;
+         elapsed=sumPosition=sumSpeed=0;
+@@ -185,8 +186,8 @@
+     //   mode 编码器可信模式；now millis()。返回：bool（true=已接受）。
+     // 调用：panel/cmd.cpp 收到 ~id,delta 时（命令级）。边界：旧 id 拒绝；delta=0 立即 cancel(STOP) 并返回 true。
+     bool start(uint32_t id,float delta,float position,int mode,uint32_t now){
+-#if CONTROL_SCHEME == 1
+-        return false;  // scheme 1 直出电机命令：位置点动/位置环不落到电机，明确拒绝（不激活、不写运动目标）
++#if CONTROL_SCHEME == 1 && WSC_INTERNAL_VELOCITY_LOOP
++        return false;  // 原 WSC 内部速度模式不接外部位置环；混合模式可以使用。
+ #endif
+         if(!newer(id))return false;
+         seen=true;sequence=id;
+--- before/remote/position_jog.cpp
++++ after/remote/position_jog.cpp
+@@ -38,20 +38,21 @@
+     int mode = (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3));
+     // 状态机推进：内部可能因 到位/超时/心跳丢失/通道变化/故障 自行 cancel（active 变 false）。
+     positionJog.update(vehiclePosition, vehicleSpeed, mode, millis(), .01f);
+-    // 本拍刚结束：先按当前位置重新 capture 驻车目标；若是"到位"结束，则用到位窗口平均中心做目标（更准，抵消抖动）。
++    // 完成仍保持原始终点；取消/故障则捕获当前位置，不能把未完成的终点当驻车点。
+     if (!positionJog.active) {
+       captureCurrentPositionTarget();
+       if (positionJog.reason == PositionJog::ARRIVED) {
+-        targetVehiclePosition = positionJog.arrival.center;
++        targetVehiclePosition = positionJog.goal;
++        rampTargetCount = targetVehiclePosition;
+         positionError = targetVehiclePosition - vehiclePosition;
+       }
+     } else {
+-      // 点动进行中：目标位置 = 参考轨迹（reference），位置误差交给 jog 倾角环；
+-      // 同时清掉速度环的两个目标，避免 400Hz 速度 PI 与点动抢目标。
++      // 点动进行中：参考轨迹作为同一 cascade 位置环的目标，不另叠 jog 倾角环。
+       jogPositionControl = true;
+       targetVehiclePosition = positionJog.reference;
+       positionError = targetVehiclePosition - vehiclePosition;
+-      positionSpeedTarget = targetForwardSpeed = 0;
++      // 参考速度只作轨迹前馈，反馈仍由同一个位置/速度环完成。
++      positionSpeedTarget = targetForwardSpeed = -positionJog.referenceSpeed;
+     }
+   }
+ }
+@@ -119,7 +120,7 @@
+   int mode = (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3));
+   vehiclePosition = positionOdom.update(a, b, mode);
+   // 点动安全门：倾角误差 >5° 或速度环关闭（|K|<1e-6）→ 以 FAULT 停止点动（车没立稳就不该继续走位）。
+-  if (positionJog.active && (fabsf(pitch - balanceAngleOffset) > 5 || fabsf(speedKp) < .000001f)) {
++  if (positionJog.active && (fabsf(pitch - balanceAngleOffset) > 5 || fabsf(speedKp) < .000001f || !control::positionLoopActive())) {
+     stopPositionJog(PositionJog::FAULT);
+     return;
+   }
+--- before/remote/remote_control.cpp
++++ after/remote/remote_control.cpp
+@@ -77,7 +77,9 @@
+   // ③ 位置 P 外环：非点动时把位置误差变成目标速度（X/Y/M 参数在这里生效）。
+   positionHold100(jogPositionControl);
+   // ④ jog 倾角控制是否参与：点动位置控制中，或 jog 倾角还有残余（释放段）都要算。
+-  bool jogAngleControl = jogPositionControl || positionLean.busy();
++  // 定距与驻车共用 cascade 位置环；不再同时叠加旧 jog 倾角 P 环。
++  if (control::positionLoopActive()) positionLean.reset();
++  bool jogAngleControl = !control::positionLoopActive() && (jogPositionControl || positionLean.busy());
+   // jog 倾角参与时清掉速度环目标：本拍速度 PI 不能再叠加自己的目标（否则两套位置/速度目标叠加）。
+   if (jogAngleControl) positionSpeedTarget = targetForwardSpeed = 0;
+   // jog 方向符号：speedLoopDirection×speedKp 的符号决定"往哪边倾对应前进"。
+@@ -85,7 +87,9 @@
+   // 必须与速度环极性一致，否则点动会反向跑。
+   float jogDirection = speedLoopDirection * speedKp >= 0 ? 1.0f: - 1.0f;
+   // ⑤ jog 倾角环：仅点动位置控制时喂位置误差，否则喂 0（按 0.30deg/s 释放）；direction 见上。
+-  positionLean.update(jogPositionControl ? positionError: 0, jogPositionControl, .01f, jogDirection);
++  if (!control::positionLoopActive()) {
++    positionLean.update(jogPositionControl ? positionError: 0, jogPositionControl, .01f, jogDirection);
++  }
+   // ⑤ 速度参考斜率限制：位置环/点动交接时速度请求不能阶跃（3.0 count/50ms per s），防轮子猛冲。
+   targetForwardSpeed = positionSpeedReference.update(targetForwardSpeed, .01f);
+   jogPos = jogPositionControl;
+@@ -101,7 +105,10 @@
+ //   SP 通路：leanFF = BODY_FORWARD_SIGN * kLeanFF * speedCmd（纯开环，反馈由 control::cascade 唯一承担）。
+ //   ^ 通路：motionLean.applied（接管时 motionDriveTick 已清 speedCmd → leanFF=0，二者互斥）。
+ float leanOffset() {
+-  return motionLean.applied + motionLeanFeedForward();
++  const float feedForward = positionJog.active && control::positionLoopActive()
++      ? BODY_FORWARD_SIGN * kLeanFF * (-positionJog.referenceSpeed)
++      : motionLeanFeedForward();
++  return motionLean.applied + feedForward;
+ }
+ 
+ // turnOffset — 作用：转向差模输出（turnOutput）。单位 STEP Hz。调用：main 每 400Hz 传给 control::mixMotors()。
+--- before/panel/cmd.cpp
++++ after/panel/cmd.cpp
+@@ -90,6 +90,7 @@
+   //   |speedError| > N/|K| = 8 count/50ms 立刻打满 0.8°，SP≥12 从静止起步即饱和（SP=8 是临界点）。
+   if (isSpeedCmd) {
+     const float nextSpeedCmd = clampf(- value, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
++    if (positionJog.active) remote::stopPositionJog(PositionJog::STOP); // SP 显式接管/停止定距。
+     // 只在起步/停车边沿捕获一次；重复 SP 0 心跳不能不断移动停车点。
+     if (control::positionLoopActive() && ((speedCmd == 0.0f) != (nextSpeedCmd == 0.0f))) {
+       remote::captureCurrentPositionTarget();
+@@ -267,6 +268,11 @@
+     reply.print("PAR: TURN=2 MOVE=5 SMOOTH=1 MOTION=2 FW=20261125M TILTMAX=");
+     reply.print(ManualPitchControl::maxAngle, 2);
+     reply.print(" ");
++#if CONTROL_SCHEME == 1 && WSC_INTERNAL_VELOCITY_LOOP
++    reply.print("DIST=0 ");
++#else
++    reply.print("DIST=1 ");
++#endif
+     reply.print("P=");
+     reply.print(balanceKp, 2);
+     reply.print(" D=");
+@@ -499,13 +505,12 @@
+   }
+   // '~' / '&' —— 位置点动协议（面板/上位机用）
+   //   '~ id,delta'：一帧点动。id 为递增序号（uint32，只认同一次/更新的 id），
+-  //                delta 单位 count，|delta|<=200；当前实现只接受 delta==0
+-  //                （等于"停车/保持"，非零会回 ERR:use fixed-angle hold mode）。
++  //                delta 单位 count，|delta|<=200；0=取消并原地驻车，非零=相对当前位置定距。
+   //   '& id'      ：心跳，active 且 id==当前序号时刷新 lastHeartbeat。
+   // 边界/守卫：
+-  //   * 非 0 delta 先拒；id 不新则忽略但回 JOG 状态；
++  //   * id 不新则不重建目标，仍回 JOG 状态并刷新同序号心跳；
+   //   * 起步条件：手动通路不活动、IMU 正常、|pitch-O|<=5°、速度环开着(K!=0)、
+-  //     positionLean.kp>0、至少一路编码器可信 —— 否则 ERR:jog needs upright idle vehicle；
++  //     X位置环开启、至少一路编码器可信、无其他点动 —— 否则 ERR:jog needs upright idle vehicle；
+   //   * 心跳超时 500ms → LINK_LOST；点动总时长 >12s → TIMEOUT；编码器来源切换 → SOURCE_CHANGED。
+   // 回显: "JOG <sequence> <active> <reason>"，reason 见 PositionJog::Reason。
+   if (key == '~' || key == '&') {
+@@ -520,12 +525,8 @@
+       reply.println("ERR:invalid jog");
+       return;
+     }
+-    if (delta != 0) {
+-      reply.println("ERR:use fixed-angle hold mode");
+-      return;
+-    }
+     if (positionJog.newer(id)) {
+-      if (delta != 0 && (remote::isActive() || imuFailCount != 0 || fabsf(pitch - balanceAngleOffset) > 5 || fabsf(speedKp) < .000001f || positionLean.kp <= 0 || !(encoder1Trusted || encoder2Trusted))) {
++      if (delta != 0 && (remote::isActive() || positionHoldSuspended || positionJog.active || imuFailCount != 0 || fabsf(pitch - balanceAngleOffset) > 5 || speedKp <= 0.000001f || !control::positionLoopActive() || !(encoder1Trusted || encoder2Trusted))) {
+         reply.println("ERR:jog needs upright idle vehicle");
+         return;
+       }
+@@ -534,7 +535,12 @@
+         remote::captureCurrentPositionTarget();
+       } else {
+         remote::positionHold();
+-        positionJog.start(id, delta, vehiclePosition, rawSpeedEncoderMode, millis());
++        speedCmd = 0.0f;
++        remote::captureCurrentPositionTarget();
++        if (!positionJog.start(id, delta, vehiclePosition, rawSpeedEncoderMode, millis())) {
++          reply.println("ERR:distance unsupported");
++          return;
++        }
+         targetVehiclePosition = positionJog.reference;
+         positionHoldWasEnabled = positionKp > 0.000001f;
+       }
+--- before/control/cascade.cpp
++++ after/control/cascade.cpp
+@@ -292,7 +292,10 @@
+   if (positionLoopActive()) {
+     // ================= 运动控制 v2 =================
+     // ① 位置斜坡：只在 100Hz 外环推进一步（10ms/50ms = 0.2）。
+-    if (speedCmd != 0.0f) {
++    if (jogPositionControl) {
++      // 定距参考由现有 PositionJog 轨迹推进，禁止被 SP=0 的驻车分支覆盖。
++      rampTargetCount = targetVehiclePosition;
++    } else if (speedCmd != 0.0f) {
+       rampTargetCount -= speedCmd * MOTION_RAMP_DT_RATIO; // legacy position: backward positive
+       // 运动时限制参考超前量，防堵转后放开窜车；驻车时只限误差，不移动停车点。
+       rampTargetCount = clampf(rampTargetCount,
+@@ -318,7 +321,7 @@
+     //    稳态 posErr→0（前馈已给足），这就是 lgitrt(velocity_error = v - (requested+pos_correction))
+     //    与 kamilpinas(set_pos = pos + v*0.05) 的同一结构。
+     // ⑤ 最后安全钳：总目标速度仍受 MS(MAX_TARGET_FORWARD_SPEED) 约束。
+-    velCmd = speedCmd + trim;
++    velCmd = (jogPositionControl ? targetForwardSpeed : speedCmd) + trim;
+     velCmd = clampf(velCmd, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
+     // 遥测第11列继续表示"位置环参与后的目标速度"；targetForwardSpeed 同步成实际目标速度。
+     positionSpeedTarget = velCmd;
+@@ -372,7 +375,11 @@
+   // |speedError| < SPEED_ERROR_DEADBAND(J=0.5 count/50ms) 视为 0：静止时不再追估计噪声，
+   // 避免速度环把残余噪声放大成目标角来回摆。死区与积分门控用同一个 J，口径一致。
+   // 放在 P 之前（D 项用死区前的原始误差，积分门控行为不变：|err|<J 本来也不累积）。
+-  if (fabsf(speedError) < SPEED_ERROR_DEADBAND) {
++  // 位置模式中，小位置修正不能被 J 吞掉；J 仅抑制零附近速度噪声的阻尼项。
++  // 定距和到位后的驻车使用同一规则，避免累积到几毫米才突然开始拉回。
++  if (positionLoopActive() && fabsf(vehicleSpeedFiltered) < SPEED_ERROR_DEADBAND) {
++    speedError = velCmd;
++  } else if (!positionLoopActive() && fabsf(speedError) < SPEED_ERROR_DEADBAND) {
+     speedError = 0.0f;
+   }
+   speedPContribution = speedKp * speedError;
+--- before/ble_tune_panel.py
++++ after/ble_tune_panel.py
+@@ -389,6 +389,10 @@
+         self._plot_raw = deque(maxlen=2000)     # 直接测角度 (accPitch100/100)
+         self._plot_gyro = deque(maxlen=2000)    # 陀螺仪积分角度（面板本地积分）
+         self._plot_target = deque(maxlen=2000)  # 目标角 (target100/100)
++        self._position_t = deque(maxlen=2000)
++        self._position_actual = deque(maxlen=2000)
++        self._position_target = deque(maxlen=2000)
++        self._position_target_mm = None
+         self._gyro_angle = 0.0                 # 陀螺积分累计角 °
+         self._gyro_prev_ms = None              # 上一遥测的 ms（用于 dt）
+         self._plot_timer = None
+@@ -408,6 +412,16 @@
+         self._car_rx_bytes = 0             # 车端累计收到的 BLE 字节（诊断写入通道）
+         self._par_retries = 0              # PAR 补问次数
+         self._move_supported = False
++        self._distance_supported = False
++        self._distance_synced = False
++        self._distance_id = 0
++        self._distance_delta = 0.0
++        self._distance_pending = self._distance_active = self._distance_cancel = False
++        self._distance_sent_at = 0.0
++        self._distance_origin_mm = None
++        self._distance_goal_mm = None
++        self._car_position_mm = 0.0
++        self._distance_status = "等待定距固件回显"
+         self._turn_zero_pending = False
+         self._turn_future = None
+         self._turn_supported = False
+@@ -453,31 +467,30 @@
+         self.tabs.addTab(diagnostics_page, "记录与诊断")
+         self.tabs.currentChanged.connect(lambda _index: self.stop_motion())
+ 
+-        drive_group = QGroupBox("前后运动")
++        drive_group = QGroupBox("定距移动")
+         drive = QGridLayout(drive_group)
+         self.turn_enable = QCheckBox("启用遥控")
+         self.turn_enable.toggled.connect(self._remote_toggle)
+         self.turn_enable.setEnabled(False)
+         self.forward_strength = QDoubleSpinBox()
+         self.forward_strength.setDecimals(1)
+-        self.forward_strength.setRange(1.0, 55.0)
+-        self.forward_strength.setSingleStep(1.0)
+-        self.forward_strength.setValue(8.0)
+-        self.forward_strength.setSuffix(" mm/s")
+-        self.forward_strength.setToolTip("按住期间持续发送速度指令；松开后保持停车位置。")
++        self.forward_strength.setRange(0.5, 18.0)
++        self.forward_strength.setSingleStep(0.5)
++        self.forward_strength.setValue(10.0)
++        self.forward_strength.setSuffix(" mm")
++        self.forward_strength.setToolTip("每次从当前位置移动指定距离；到位后保持终点。单次范围 0.5～18 mm。")
+         self.forward_strength.setEnabled(False)
+-        self.forward_button = QPushButton("按住前进")
+-        self.backward_button = QPushButton("按住后退")
++        self.forward_button = QPushButton("前进指定距离")
++        self.backward_button = QPushButton("后退指定距离")
+         self.turn_stop = QPushButton("停止 / 驻车")
+         self.turn_stop.setStyleSheet("background:#c62828;color:white;font-weight:bold;")
+         self.turn_stop.clicked.connect(self.stop_motion)
+         for button, direction in ((self.forward_button, 1), (self.backward_button, -1)):
+-            button.pressed.connect(lambda d=direction: self.start_forward(d))
+-            button.released.connect(self.stop_forward)
++            button.clicked.connect(lambda _checked=False, d=direction: self.start_distance(d))
+         for button in (self.forward_button, self.turn_stop, self.backward_button):
+             button.setMinimumHeight(52)
+         drive.addWidget(self.turn_enable, 0, 0)
+-        drive.addWidget(QLabel("运动速度"), 0, 1)
++        drive.addWidget(QLabel("单次距离"), 0, 1)
+         drive.addWidget(self.forward_strength, 0, 2)
+         drive.addWidget(self.forward_button, 1, 0)
+         drive.addWidget(self.turn_stop, 1, 1)
+@@ -486,7 +499,7 @@
+         self.jog_apply_status.setWordWrap(True)
+         self.motion_mode_label = QLabel("车端模式：未确认")
+         self.motion_mode_label.setWordWrap(True)
+-        self.turn_label = QLabel("松手停止；失焦或通信超时撤销运动")
++        self.turn_label = QLabel("点击执行；到位保持，停止或失焦取消")
+         self.turn_label.setWordWrap(True)
+         drive.addWidget(self.jog_apply_status, 2, 0, 1, 3)
+         drive.addWidget(self.motion_mode_label, 3, 0, 1, 3)
+@@ -678,6 +691,11 @@
+                 self.win_combo.setCurrentIndex(idx)
+             self.win_combo.currentIndexChanged.connect(self.on_win_change)
+             winrow.addWidget(self.win_combo)
++            self.plot_mode = QComboBox()
++            self.plot_mode.addItem("位置：目标 / 实际")
++            self.plot_mode.addItem("姿态与传感器")
++            self.plot_mode.currentIndexChanged.connect(self.on_plot_mode)
++            winrow.addWidget(self.plot_mode)
+             winrow.addStretch()
+             right.addLayout(winrow)
+ 
+@@ -710,6 +728,7 @@
+             self.ax.legend(loc="lower left", fontsize=8)
+             self.ax.grid(True, alpha=.3)
+             self.ax.set_title("目标角 vs 滤波后 vs 直接测 vs 陀螺积分（滑动窗口）")
++            self.on_plot_mode(0)
+             self._plot_timer = QTimer()
+             self._plot_timer.timeout.connect(self.refresh_plot)
+             self._plot_timer.start(100)
+@@ -863,6 +882,21 @@
+         self._plot_gyro.append(gyi)
+ 
+     def refresh_plot(self):
++        if _MPL_OK and self.plot_mode.currentIndex() == 0:
++            if not self._position_t:
++                return
++            xmax = self._position_t[-1]
++            samples = [(t,p,g) for t,p,g in zip(self._position_t,self._position_actual,self._position_target)
++                       if t >= xmax-self._plot_window_s]
++            ts, actual, goal = zip(*samples)
++            self.line_pitch.set_data(ts, actual)
++            self.line_target.set_data(ts, goal)
++            low, high = min(min(actual),min(goal)), max(max(actual),max(goal))
++            pad = max(1.0, (high-low)*.15)
++            self.ax.set_ylim(low-pad,high+pad)
++            self.ax.set_xlim(xmax-self._plot_window_s,xmax)
++            self.canvas.draw_idle()
++            return
+         if not _MPL_OK or not self._plot_t:
+             return
+         t = list(self._plot_t)
+@@ -902,9 +936,27 @@
+         if data is not None:
+             self._plot_window_s = float(data)
+ 
++    def on_plot_mode(self, index):
++        position = index == 0
++        self.line_target.set_label("目标位置" if position else "target 目标角")
++        self.line_pitch.set_label("实际位置" if position else "pitch 滤波后")
++        self.line_raw.set_visible(not position)
++        self.line_gyro.set_visible(not position)
++        self.line_target.set_data([], [])
++        self.line_pitch.set_data([], [])
++        self.ax.set_ylabel("位置 mm" if position else "角度 °")
++        self.ax.set_title("定距目标与实际位置" if position else "目标角与姿态传感器")
++        lines = [self.line_target,self.line_pitch] if position else [self.line_target,self.line_pitch,self.line_raw,self.line_gyro]
++        self.ax.legend(handles=lines,loc="lower left",fontsize=8)
++        self._hover_annot.set_visible(False)
++        self._hover_annot2.set_visible(False)
++        self.refresh_plot()
++
+     def on_plot_hover(self, event):
+         """鼠标悬停：显示采样点的 y 值。右侧数据(滤波/陀螺)显示在右上，左侧数据(目标/直接测)显示在左上，各成一行。"""
+         try:
++            if self.plot_mode.currentIndex() == 0:
++                return
+             if event.inaxes is not self.ax or not self._plot_t:
+                 for a in (self._hover_annot, self._hover_annot2):
+                     if a.get_visible():
+@@ -941,7 +993,8 @@
+             self.turn_enable.setChecked(False)
+             self.turn_enable.setEnabled(False)
+             self._turn_supported = False
+-            self._move_supported = False
++            self._move_supported = self._distance_supported = False
++            self._distance_synced = False
+             self.forward_button.setEnabled(False)
+             self.backward_button.setEnabled(False)
+             self.motion_mode_label.setText("车端模式：重新确认中")
+@@ -986,6 +1039,10 @@
+         self._plot_raw.clear()
+         self._plot_gyro.clear()
+         self._plot_target.clear()
++        self._position_t.clear()
++        self._position_actual.clear()
++        self._position_target.clear()
++        self._position_target_mm = None
+         self._gyro_angle = 0.0
+         self._gyro_prev_ms = None
+         # 同一 CSV 文件里分段：在新会话行之前写一行注释做分界，便于事后区分
+@@ -1016,6 +1073,10 @@
+             parts = s.split(",")
+             if len(parts) >= 9:
+                 try:
++                    self._car_position_mm = int(parts[2]) / 1080.0
++                    self._position_t.append(int(parts[1])/1000.0)
++                    self._position_actual.append(self._car_position_mm)
++                    self._position_target.append(self._car_position_mm if self._position_target_mm is None else self._position_target_mm)
+                     self._car_rx_bytes = int(parts[8])
+                     self._car_speed = int(parts[3]) / 1000.0
+                     self._car_lean = int(parts[5]) / 100.0 - self.car_param_val.get("O", 0.0)
+@@ -1036,7 +1097,10 @@
+             self._turn_supported = "TURN=1" in caps or "TURN=2" in caps
+             self._motion_closed_loop = "MOTION=2" in caps
+             # 主界面前后使用 SP；旧 ^ 档位通路不再复用。
+-            self._move_supported = any(c.startswith("SP=") for c in caps) and any(c.startswith("MS=") for c in caps)
++            self._distance_supported = "DIST=1" in caps
++            self._move_supported = self._distance_supported
++            if self._distance_supported and self._distance_status == "等待定距固件回显":
++                self._distance_status = "就绪，点击执行指定距离"
+             # 固件版本标记（FW=yyyyMMdd）：用于一眼确认"面板与固件是否同一版"
+             fw = next((c.split("=", 1)[1] for c in caps if c.startswith("FW=")), "")
+             self._firmware_tag = fw or "未知"
+@@ -1048,8 +1112,8 @@
+             saved = next((c.split("=", 1)[1] for c in caps if c.startswith("SAVED=")), "")
+             self._update_saved_state(saved)
+             fw_suffix = f" · FW={self._firmware_tag}"
+-            self.motion_mode_label.setText(("速度控制就绪 · 松手驻车" if self._move_supported
+-                                                 else "固件未回显 SP/MS，前后暂不可用") + fw_suffix)
++            self.motion_mode_label.setText(("定距控制就绪 · 到位保持" if self._move_supported
++                                                 else "需烧录定距版本固件，前后按钮暂不可用") + fw_suffix)
+             self.motion_mode_label.setStyleSheet("" if self._move_supported else "color:#c45100;")
+             self.turn_strength.setMaximum(300 if "TURN=2" in caps else 100)
+             self.forward_strength.setEnabled(self._move_supported)
+@@ -1063,10 +1127,15 @@
+             if not self.turn_enable.isChecked():
+                 self.stop_motion()
+             self.apply_param_echo(s)
+-            speed_limit = max(1.0, min(55.0, self.car_param_val.get("MS", 30.0) * 20.0 / 10.8))
+-            self.forward_strength.setMaximum(speed_limit)
+             self._refresh_motion_controls()
+             return
++        jog_reply = re.fullmatch(r"JOG (\d+) ([01]) (\d+)", s)
++        if jog_reply:
++            self._update_distance_state(*(int(v) for v in jog_reply.groups()))
++            self._refresh_motion_controls()
++        if s.startswith("ERR:") and self._distance_pending:
++            self.stop_motion()
++            self._distance_status = "定距请求被拒绝：" + s[4:]
+         ack = re.fullmatch(r"([A-Za-z])=([-+]?[0-9]*\.?[0-9]+)\s+OK", s)
+         if ack:
+             cn = ack.group(1).upper()
+@@ -1088,6 +1157,21 @@
+                                     -float(self.car_param_val.get("O",0.0)))
+                     self._car_speed=int(tail[TELEM_COLS.index("speed1000")+1])/1000.0
+             except (ValueError,IndexError):
++                pass
++            try:
++                fields = dict(zip(TELEM_COLS, tail[1:]))
++                sequence = int(fields["jogSequence"])
++                if not self._distance_synced:
++                    self._distance_id = ((sequence + 1) & 0xffffffff) if self._distance_cancel else sequence
++                    self._distance_synced = True
++                self._update_distance_state(sequence, int(fields["jogActive"]), int(fields["jogReason"]))
++                self._car_position_mm = int(fields["pos100"]) / 1080.0
++                self._position_target_mm = (int(fields["jogGoal100"])/1080.0 if int(fields["jogActive"])
++                    else (int(fields["pos100"])+int(fields["posError100"]))/1080.0)
++                if sequence == self._distance_id and self._distance_delta:
++                    self._distance_goal_mm = int(fields["jogGoal100"]) / 1080.0
++                    self._distance_origin_mm = self._distance_goal_mm - self._distance_delta / 10.8
++            except (ValueError, KeyError):
+                 pass
+             show = ("遥测 " + tail[1] + "ms pitch=" + (tail[2] if len(tail) > 2 else "?")
+                     + " P/D=" + (tail[5] if len(tail) > 5 else "?") + "/" + (tail[6] if len(tail) > 6 else "?")
+@@ -1427,14 +1511,16 @@
+                 and time.monotonic()-self._last_telemetry < 1.5):
+             self.turn_label.setText("需启用转向并保持实时遥测")
+             return
++        if self._distance_pending or self._distance_active: self.stop_motion()
+         if self.turn_reverse.isChecked(): direction = -direction
+         self._turn_value = direction*self.turn_strength.value()
+         self.turn_label.setText(f"请求差速 {self._turn_value:+d} Hz；松手回零")
+         self.turn_tick()
+ 
+     def _forward_ready(self):
+-        return (self._move_supported and bool(self.ble.client and self.ble.client.is_connected)
+-                and time.monotonic()-self._last_telemetry<1.5)
++        return (self._distance_supported and self._distance_synced and self.car_param_val.get("X", 0) > .0001
++                and bool(self.ble.client and self.ble.client.is_connected)
++                and time.monotonic()-self._last_telemetry < 1.5)
+ 
+     def _remote_toggle(self, checked):
+         if not checked:
+@@ -1442,49 +1528,89 @@
+         self._refresh_motion_controls()
+ 
+     def _refresh_motion_controls(self):
++        moving = self._distance_pending or self._distance_active or self._distance_cancel
+         ready = self._forward_ready() and self.turn_enable.isChecked()
+-        self.forward_button.setEnabled(ready)
+-        self.backward_button.setEnabled(ready)
+-        self.forward_strength.setEnabled(self._move_supported)
++        self.forward_button.setEnabled(ready and not moving)
++        self.backward_button.setEnabled(ready and not moving)
++        self.forward_strength.setEnabled(self._distance_supported and not moving)
+         turn_ready = (self._turn_supported and self.turn_enable.isChecked()
+                       and bool(self.ble.client and self.ble.client.is_connected)
+                       and time.monotonic()-self._last_telemetry < 1.5)
+         self.turn_left.setEnabled(turn_ready)
+         self.turn_right.setEnabled(turn_ready)
+-        if not self._move_supported:
+-            text = "等待支持速度指令的固件回显"
++        if not self._distance_supported:
++            text = "等待定距版本固件回显（DIST=1）"
+         elif not self._forward_ready():
+-            text = "等待连接与实时数据"
++            text = "需实时遥测且位置环开启（X>0）"
+         else:
+-            hold = "开启" if self.car_param_val.get("X", 0) > .0001 else "关闭"
+-            text = (f"实测速度 {(-self._car_speed * 20 / 10.8):+.1f} mm/s · "
+-                    f"倾角偏置 {self._car_lean:+.2f}° · 位置保持{hold} · "
+-                    f"速度死区 {self.car_param_val.get('J', 0):g}")
++            text = self._distance_status
++            if self._distance_origin_mm is not None and self._distance_delta:
++                direction = 1 if self._distance_delta > 0 else -1
++                moved = direction * (self._car_position_mm - self._distance_origin_mm)
++                text += f" · 已走 {moved:.1f} / {abs(self._distance_delta)/10.8:.1f} mm"
++            text += f" · 位置保持开启 · 倾角偏置 {self._car_lean:+.2f}°"
+         self.jog_apply_status.setText(text)
+         self.jog_apply_status.setStyleSheet("color:#1565c0;" if ready else "color:#616161;")
+ 
+-    def start_forward(self, direction):
++    def start_distance(self, direction):
+         if not (self.turn_enable.isChecked() and self._forward_ready()):
++            return
++        if self._distance_pending or self._distance_active or self._distance_cancel:
+             return
+         if self.forward_reverse.isChecked():
+             direction = -direction
+-        self._forward_value = direction * self.forward_strength.value() * 10.8 / 20.0
+-        self.turn_label.setText("前进中，松手停止" if direction > 0 else "后退中，松手停止")
++        self._distance_id = (self._distance_id + 1) & 0xffffffff
++        self._distance_delta = -direction * self.forward_strength.value() * 10.8
++        self._distance_pending = True
++        self._distance_sent_at = time.monotonic()
++        self._distance_origin_mm = self._distance_goal_mm = None
++        self._distance_status = "等待车端接受定距请求"
++        self._forward_value = self._turn_value = 0
++        self.turn_label.setText("执行后保持终点；停止、失焦或切换页签可取消")
+         self.turn_tick(force=True)
+ 
++    def _update_distance_state(self, sequence, active, reason):
++        if sequence != self._distance_id:
++            if not (self._distance_pending or self._distance_active or self._distance_cancel):
++                self._distance_id = sequence
++            return
++        if active:
++            if not self._distance_cancel:
++                self._distance_pending = False
++                self._distance_active = True
++                self._distance_status = "定距移动中"
++        elif self._distance_pending or self._distance_active or self._distance_cancel:
++            self._distance_pending = self._distance_active = self._distance_cancel = False
++            self._distance_status = {2:"平均位置已到位，保持终点", 3:"已停止，在当前位置驻车",
++                4:"通信超时，定距已取消",5:"编码器来源变化，定距已取消",
++                6:"姿态或控制条件异常，定距已取消",7:"未在12秒内到位，定距超时"}.get(reason,"定距已结束")
++
++    def distance_command(self):
++        if self._distance_cancel:
++            return f"~ {self._distance_id},0"
++        if self._distance_pending:
++            return f"~ {self._distance_id},{self._distance_delta:.3f}"
++        if self._distance_active:
++            return f"& {self._distance_id}"
++        return None
++
++    def start_forward(self, direction):
++        self.start_distance(direction)
++
+     def stop_forward(self):
+-        self._forward_value = 0
+-        self._turn_zero_pending = True
+-        self.turn_tick(force=True)
+-        self.turn_label.setText("速度指令回零，保持停车位置")
++        self.stop_motion()
+ 
+     def stop_motion(self):
++        if self._distance_pending or self._distance_active:
++            self._distance_id = (self._distance_id + 1) & 0xffffffff
++            self._distance_pending = self._distance_active = False
++            self._distance_cancel = True
++            self._distance_status = "正在取消定距"
+         self._forward_value = 0
+         self.stop_turn()
+         self.turn_label.setText("已撤销运动请求，平衡控制继续")
+ 
+     def motion_command(self):
+-        # 接口 SP<0 前进、SP>0 后退；按钮数值已按 mm/s 换算为 count/50ms。
+         return f"SP {-self._forward_value:.3f}"
+ 
+     def stop_turn(self):
+@@ -1493,26 +1619,34 @@
+         self.turn_tick(force=True)
+ 
+     async def _send_motion(self):
+-        # 每次写入前读取最新请求；停止不会排在旧运动快照后面。
+-        if self._move_supported:
+-            if not await self.ble.send(self.motion_command):
+-                return
++        if self.distance_command():
++            await self.ble.send(self.distance_command)
++        elif self._move_supported:
++            await self.ble.send(self.motion_command)
+         if self._turn_supported:
+             await self.ble.send(lambda: f"V {self._turn_value:g}")
+ 
+     def turn_tick(self, force=False):
+-        self._refresh_motion_controls()
+         connected = bool(self.ble.client and self.ble.client.is_connected)
+         if not connected or time.monotonic()-self._last_telemetry >= 1.5:
+-            if self._forward_value or self._turn_value:
++            if self._distance_pending or self._distance_active:
++                self._distance_id = (self._distance_id + 1) & 0xffffffff
++                self._distance_pending = self._distance_active = False
++                self._distance_cancel = True
++                self._distance_status = "遥测中断，取消定距"
+                 self._turn_zero_pending = True
+             self._turn_value = self._forward_value = 0
+             self.turn_enable.setChecked(False)
++        if self._distance_pending and time.monotonic()-self._distance_sent_at > 2.0:
++            self.stop_motion()
++            self._distance_status = "车端未确认定距请求，已取消"
++        self._refresh_motion_controls()
+         if not connected or not self.ble.loop or not (self._turn_supported or self._move_supported):
+             return
+         if self._turn_future and not self._turn_future.done():
+             return
+-        if not self._turn_value and not self._forward_value and not force and not self._turn_zero_pending:
++        moving = self._distance_pending or self._distance_active or self._distance_cancel
++        if not moving and not self._turn_value and not self._forward_value and not force and not self._turn_zero_pending:
+             return
+         self._turn_zero_pending = False
+         self._turn_future = asyncio.run_coroutine_threadsafe(self._send_motion(), self.ble.loop)

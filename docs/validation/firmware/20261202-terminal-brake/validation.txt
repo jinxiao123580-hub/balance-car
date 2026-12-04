@@ -1,0 +1,7 @@
+PlatformIO pid_step: SUCCESS (18.792 s); RAM 8368 bytes; Flash 90052 bytes.
+Firmware PID: 0 failures / 63 checks.
+Encoder 1 isolation: 0 failures / 10 checks.
+Nominal D5 reference model: 0 failures / 15 checks. Not a D1 hardware validation.
+Profile v9 D1 check: PASS.
+Source hashes compared to 20261202A: only intended 3 files differ.
+No upload or live motion test performed.

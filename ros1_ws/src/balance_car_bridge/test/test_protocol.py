@@ -388,6 +388,7 @@ def _deliverable_py_files():
         os.path.join(SRC_DIR, "balance_car_bridge", "__init__.py"),
         os.path.join(SRC_DIR, "balance_car_bridge", "protocol.py"),
         os.path.join(SRC_DIR, "balance_car_bridge", "command.py"),
+        os.path.join(SRC_DIR, "balance_car_bridge", "arbitration.py"),
         os.path.join(PKG_ROOT, "scripts", "balance_car_bridge_node.py"),
         os.path.join(PKG_ROOT, "tools", "replay.py"),
         os.path.join(PKG_ROOT, "setup.py"),

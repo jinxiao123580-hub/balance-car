@@ -1,0 +1,327 @@
+"""Actual PID/reference/capture functions and a nominal pendulum model; no hardware."""
+from pathlib import Path
+import re, subprocess, ast, json
+fw=Path(__file__).resolve().parents[1];src=fw/'src';repo=fw.parents[1]
+out=repo/'tmp/direct-pid-regressions';out.mkdir(parents=True,exist_ok=True)
+def read(p):return (src/p).read_text(encoding='utf-8-sig')
+def block(s,start):
+ end=s.index('{',start)+1;d=1
+ while d:d+=(s[end]=='{')-(s[end]=='}');end+=1
+ return s[start:end]
+def fn(s,name):return block(s,re.search(r'^(?:static |inline )?(?:bool|void|float) '+name+r'\(',s,re.M).start())
+def struct(s,name):return block(s,s.index('struct '+name+' {'))+';'
+def run(name,code):
+ cpp=out/(name+'.cpp');exe=out/(name+'.exe');cpp.write_text(code,encoding='utf-8')
+ subprocess.run(['C:/G++/mingw64/bin/g++.exe','-std=c++17','-O2','-Wall','-Wextra','-Werror','-static',
+                 '-I'+str(src/'control'),'-I'+str(src/'panel'),str(cpp),'-o',str(exe)],check=True)
+ p=subprocess.run([str(exe)],capture_output=True,text=True,timeout=25)
+ (out/(name+'.log')).write_text(p.stdout+p.stderr,encoding='utf-8');print(p.stdout+p.stderr)
+ assert p.returncode==0,name
+
+balance=read('control/balance.cpp');cascade=read('control/cascade.cpp');position=read('remote/position_jog.cpp')
+combined=balance+cascade
+defined=set(re.findall(r'^(?:float|int|uint\d+_t|bool)\s+(\w+)\s*=',combined,re.M))
+declarations=re.findall(r'^extern\s+(?:volatile\s+)?(float|bool|int|uint32_t|uint16_t|uint8_t|int32_t)\s+(\w+)\s*;',read('core/state.h'),re.M)
+globals_='\n'.join('extern '+t+' '+n+';' for t,n in declarations)+'\n'
+globals_+='\n'.join(t+' '+n+'{};' for t,n in declarations if n not in defined)
+cfg=read('core/cfg.h')
+constants='\n'.join(re.search(r'^const (?:float|uint32_t) '+n+r'\s*=\s*[^;]+;',cfg,re.M).group(0) for n in ['CONTROL_DT','MOTION_RAMP_DT_RATIO','POS_ERR_CLAMP','SP_CMD_TIMEOUT_MS','MAX_STEP_HZ'])
+bare=lambda s:re.sub(r'^#include[^\n]*\n','',s,flags=re.M)
+header=read('remote/position_jog.h')
+classes='\n'.join(struct(header,n) for n in ['PositionOdometry','JogArrivalWindow','PositionJog'])
+manual=struct(read('remote/manual_pitch.h'),'ManualPitchControl')
+remote=read('remote/remote_control.cpp')
+fixture=r'''
+#define CONTROL_SCHEME 3
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <cctype>
+#include <initializer_list>
+#include <algorithm>
+#include <string>
+#include "step_pid.h"
+using std::isfinite;
+GLOBALS
+CONSTANTS
+uint32_t nowMs=100;uint32_t millis(){return nowMs;}
+void noInterrupts(){}void interrupts(){}
+float clampf(float x,float lo,float hi){return fmaxf(lo,fminf(x,hi));}
+struct ManualTurnControl{static float clamp(float x,float lo,float hi){return clampf(x,lo,hi);}void clear(){}bool busy(uint32_t){return false;}};
+CLASSES
+MANUAL
+PositionOdometry positionOdom;PositionJog positionJog;ManualPitchControl manualForward;ManualTurnControl manualTurn;
+bool dirty=false;
+namespace control {void outerLoop(bool,float=0);void clearMotionIntegrator();void resetSpeedEstimator(){}bool positionLoopActive();void resetWheelController();}
+namespace remote {bool isActive();void captureCurrentPositionTarget();void stopPositionJog(int);}
+BALANCE
+CASCADE
+namespace remote {
+POSITION
+REMOTE
+}
+struct QueuedBtReply{
+ std::string last;
+ template<class T>void print(T){}template<class T>void print(T,int){}
+ void println(const char*s){last=s;}template<class T>void println(T){}template<class T>void println(T,int){}
+};
+void markDirtyIfParam(char){dirty=true;}
+COMMAND
+int failures=0,checks=0;
+void check(bool ok,const char*s){++checks;if(!ok){++failures;printf("FAIL %s\n",s);}}
+bool near(float a,float b,float tolerance=.00001f){return fabsf(a-b)<tolerance;}
+void reset(){
+ balanceKp=50;balanceKd=1;balanceAngleOffset=2;speedKp=6.8754935f;speedKi=6.8754935f;MAX_SPEED_ANGLE=3;MAX_WHEEL_ACCEL_MPS2=4;BALANCE_OUTPUT_LIMIT_HZ=9999;
+ positionKp=1;MAX_POSITION_RETURN_SPEED=50;POSITION_DEADBAND_COUNT=.1f;MAX_TARGET_FORWARD_SPEED=30;
+ speedCmd=vehiclePosition=rampTargetCount=targetVehiclePosition=vehicleSpeed=0;
+ pitch=2;gyroPitchRate=0;encoder1Count=encoder2Count=0;encoder1Trusted=true;encoder2Trusted=false;
+ nowMs=lastSpeedCmdMs=100;positionJog=PositionJog();positionOdom.reset(0,0);manualForward.clear();
+ control::clearOutputDiagnostics();dirty=false;
+}
+'''
+parts={'GLOBALS':globals_,'CONSTANTS':constants,'CLASSES':classes,'MANUAL':manual,
+       'BALANCE':bare(balance),'CASCADE':bare(cascade),
+       'POSITION':'\n'.join(fn(position,n) for n in ['positionHold','captureCurrentPositionTarget','stopPositionJog','positionJogTick']),
+       'REMOTE':'static bool manualWasActive=false;\n'+'\n'.join(fn(remote,n) for n in ['isActive','tick','tick100','manualSpeed','resetFault']),
+       'COMMAND':fn(read('panel/cmd.cpp'),'handleTunableCommand')}
+for token,value in parts.items():fixture=fixture.replace('\n'+token+'\n','\n'+value+'\n')
+fixture+='\nnamespace control {void setMotor1(float x){motor1LastCommandHz=x;}void setMotor2(float x){motor2LastCommandHz=x;}\n'+fn(read('control/motor.cpp'),'mixMotors')+'\n}\n'
+code=fixture+r'''
+int main(){
+ reset();pitch=3;control::updateBalance();
+ const float expected=50*.017453292519943295f*CONTROL_DT/.0000625f;
+ check(near(finalBalanceOutput,expected,.001f),"degree->radian->acceleration->STEP conversion");
+ check(near(targetBalanceAngle,balanceAngleOffset),"zero speed error leaves the mechanical baseline unchanged");
+ reset();vehicleSpeed=10;control::updateBalance();
+ check(finalBalanceOutput>0&&speedPContribution<0&&targetBalanceAngle<balanceAngleOffset,"backward overspeed requests opposite lean and balances through the single PD path");
+ reset();targetForwardSpeed=10;control::updateBalance();
+ check(finalBalanceOutput>0,"forward request initially moves wheels under the centre of mass");
+ reset();pitch=32;control::updateBalance();
+ check(near(balanceAccelLimitedOutput,4)&&near(finalBalanceOutput,160,.001f),"single physical acceleration cap integrates at 400Hz");
+ BALANCE_OUTPUT_LIMIT_HZ=100;for(int i=0;i<400;i++)control::updateBalance();
+ check(near(finalBalanceOutput,100),"maximum wheel speed bounds the sole integrator");
+ pitch=-28;control::updateBalance();check(finalBalanceOutput<100,"reversal immediately releases the saturated wheel command");
+ control::clearMotionIntegrator();check(finalBalanceOutput==0&&integratedMotorSpeedCommand==0,"ST/fault reset clears the actual wheel integrator");
+ reset();vehiclePosition=108;control::outerLoop(false);
+ check(near(targetForwardSpeed,.216f,.001f),"position correction enters the common bounded speed ramp");
+ check(targetVehiclePosition==0&&rampTargetCount==0,"parking goal stays fixed after displacement");
+ vehiclePosition=-108;control::outerLoop(false);check(near(targetForwardSpeed,0),"reversal first decelerates the speed request to zero");
+ control::outerLoop(false);check(targetForwardSpeed<0,"reverse position correction follows the common ramp");
+ reset();vehiclePosition=.5f;vehicleSpeed=10;control::outerLoop(false);control::updateBalance();
+ check(targetForwardSpeed==0&&finalBalanceOutput>0,"inside position tolerance, velocity braking remains active");
+ reset();positionKp=0;speedCmd=2;control::outerLoop(false);check(near(targetForwardSpeed,.216f),"X=0 retains the common speed ramp");
+ reset();QueuedBtReply reply;handleTunableCommand("SP -2",5,reply);control::outerLoop(false);
+ check(speedCmd==2&&rampTargetCount==vehiclePosition&&targetForwardSpeed>0&&targetForwardSpeed<2,"SP velocity mode uses a ramp without chasing a second position trajectory");
+ handleTunableCommand("SP 0",4,reply);control::outerLoop(false);const float anchor=targetVehiclePosition;
+ encoder1Count=-100;remote::positionHold();handleTunableCommand("SP 0",4,reply);
+ check(targetVehiclePosition==anchor,"repeated stop heartbeats do not drag the parking anchor");
+ handleTunableCommand("SV 6",4,reply);check(speedKp==6&&dirty,"SV accepts the new SI gain and marks it dirty");
+ handleTunableCommand("SP 1junk",9,reply);check(reply.last=="ERR:invalid value","invalid motion packet is rejected atomically");
+ reset();manualForward.command(2,nowMs);remote::tick(CONTROL_DT);control::outerLoop(false,remote::manualSpeed());
+ check(near(remote::manualSpeed(),5)&&targetForwardSpeed>0&&targetForwardSpeed<5,"manual input uses the same velocity/reference controller");
+ nowMs+=400;remote::tick(CONTROL_DT);control::outerLoop(false,remote::manualSpeed());
+ check(remote::manualSpeed()==0&&near(targetVehiclePosition,vehiclePosition),"manual expiry captures one parking goal");
+ for(float delta:{108.f,-108.f,540.f,-540.f,1080.f,-1080.f,10800.f,-10800.f}){
+  reset();check(positionJog.start(1,delta,0,1,nowMs),"distance planner accepts both directions");
+  for(int i=0;i<25000&&positionJog.active;i++){
+   nowMs+=10;positionJog.heartbeat(1,nowMs);vehiclePosition=positionJog.reference;
+   positionOdom.position=vehiclePosition;bool jog=false;remote::tick100(jog);control::outerLoop(jog);
+  }
+  check(positionJog.reason==PositionJog::ARRIVED&&near(targetVehiclePosition,delta,.001f),"arrival keeps the commanded endpoint");
+ }
+ control::StepPid c;const float a400=c.update(.01f,0,0,0,50,5,6,4,1,.0025f);
+ c.reset();const float a500=c.update(.01f,0,0,0,50,5,6,4,1,.002f);
+ check(near(a400/a500,1.25f),"integrator explicitly accounts for 400 vs 500Hz");
+ c.update(NAN,0,0,0,50,5,6,4,1,.0025f);check(c.velocity==0,"invalid input cannot poison wheel state");
+
+
+ reset();targetForwardSpeed=-3;control::outerLoop(true);control::updateBalance();
+ check(motionFeedforwardSpeed==0&&targetBalanceAngle>balanceAngleOffset,"distance request reaches dynamic tilt without a direct STEP offset");
+ const float first=targetBalanceAngle;
+ for(int i=0;i<400;i++)control::updateBalance();
+ check(targetBalanceAngle>first,"persistent speed error builds additional tilt through PI");
+ reset();targetForwardSpeed=3;control::updateBalance();
+ check(targetBalanceAngle<balanceAngleOffset,"reverse request reverses the target lean");
+ reset();speedKi=0;vehicleSpeed=3;targetForwardSpeed=-3;control::updateBalance();
+ check(near(targetBalanceAngle,balanceAngleOffset),"matching measured speed removes proportional lean");
+ reset();speedKi=0;targetForwardSpeed=3;vehicleSpeed=-6;control::updateBalance();
+ check(targetBalanceAngle>balanceAngleOffset,"overspeed asks for braking lean before the endpoint");
+ reset();targetForwardSpeed=-3;for(int i=0;i<20000;i++)control::updateBalance();
+ check(fabsf(speedAngleCorrection)<=MAX_SPEED_ANGLE&&fabsf(speedIContribution)<=MAX_SPEED_ANGLE,"angle and integral contributions remain bounded during a blocked request");
+ control::clearMotionIntegrator();control::updateBalance();
+ check(near(speedIContribution,0)&&near(targetBalanceAngle,balanceAngleOffset),"reset clears both PI and wheel-speed state");
+ reset();QueuedBtReply speedReply;handleTunableCommand("SP -20",6,speedReply);
+ float prior=0;bool bounded=true;
+ for(int i=0;i<100;i++){
+  nowMs+=10;lastSpeedCmdMs=nowMs;control::outerLoop(false);
+  bounded=bounded&&fabsf(targetForwardSpeed-prior)<=.21601f;prior=targetForwardSpeed;
+ }
+ check(bounded&&near(targetForwardSpeed,20),"velocity ramp reaches the request beyond the retired 3-count cap");
+ handleTunableCommand("SP 20",5,speedReply);bool crossed=false;
+ for(int i=0;i<200;i++){
+  nowMs+=10;lastSpeedCmdMs=nowMs;control::outerLoop(false);
+  bounded=bounded&&fabsf(targetForwardSpeed-prior)<=.21601f;
+  crossed=crossed||(prior>=0&&targetForwardSpeed<=0);prior=targetForwardSpeed;
+ }
+ check(bounded&&crossed&&near(targetForwardSpeed,-20),"reversal decelerates through zero at the same bounded rate");
+ handleTunableCommand("SP 0",4,speedReply);control::outerLoop(false);
+ check(targetForwardSpeed<0&&targetForwardSpeed>-20,"normal stop decelerates without a target-speed step");
+ control::clearMotionIntegrator();control::outerLoop(false);
+ check(targetForwardSpeed==0,"explicit reset clears the actual speed-request ramp");
+ reset();MAX_TARGET_FORWARD_SPEED=10.8f;targetVehiclePosition=540;
+ for(int i=0;i<100;i++){targetForwardSpeed=-10.8f;control::outerLoop(true);}
+ check(near(targetForwardSpeed,-10.8f),"distance mode shares the selected 20mm/s range");
+ reset();pitch=3;control::updateBalance();const float wheelBefore=integratedMotorSpeedCommand;
+ speedCmd=5;lastSpeedCmdMs=0;nowMs=1000;control::outerLoop(false);
+ check(speedCmd==0&&integratedMotorSpeedCommand==wheelBefore,"SP watchdog withdraws motion without clearing the live balance integrator");
+ reset();speedCmd=5;finalBalanceOutput=2;control::mixMotors(0);
+ check(motor1LastCommandHz==2&&motor2LastCommandHz==2,"velocity mode does not activate the legacy minimum-frequency jump");
+ check(near(control::brakingSpeedForDistance(54),10.8f,.001f),"5mm remaining uses 40mm/s2: speed limit 20mm/s");
+ check(near(control::brakingSpeedForDistance(337.5f),27,.001f),"50mm/s braking starts at 31.25mm, not 0.3125mm");
+ for(float direction:{-1.f,1.f}){
+  reset();MAX_TARGET_FORWARD_SPEED=27;positionJog.active=true;
+  positionJog.goal=direction*540;vehiclePosition=direction*486;
+  targetVehiclePosition=vehiclePosition; // no position correction: test the trajectory channel too
+  for(int i=0;i<200;i++){targetForwardSpeed=-direction*27;control::outerLoop(true);}
+  const float limit=control::brakingSpeedForDistance(54-1.08f);
+  check(near(fabsf(targetForwardSpeed),limit,.001f)&&targetForwardSpeed*direction<0,"endpoint envelope bounds the full trajectory request in either direction");
+  MAX_WHEEL_ACCEL_MPS2=10;targetForwardSpeed=-direction*27;control::outerLoop(true);
+  check(near(fabsf(targetForwardSpeed),limit,.001f),"inner wheel-acceleration limit does not change the endpoint envelope");
+  reset();MAX_TARGET_FORWARD_SPEED=27;positionJog.active=true;positionJog.goal=direction*540;
+  vehiclePosition=direction*550;targetVehiclePosition=vehiclePosition;
+  targetForwardSpeed=-direction*27;control::outerLoop(true);
+  check(targetForwardSpeed==0,"overshot endpoint withdraws an outward trajectory request");
+  reset();MAX_TARGET_FORWARD_SPEED=27;positionJog.active=true;positionJog.goal=direction*540;
+  vehiclePosition=positionJog.goal;targetVehiclePosition=vehiclePosition;
+  targetForwardSpeed=-direction*27;control::outerLoop(true);
+  check(targetForwardSpeed==0,"inside endpoint tolerance the trajectory cannot keep driving through");
+ }
+ reset();MAX_TARGET_FORWARD_SPEED=27;positionJog.active=true;positionJog.goal=10800;
+ for(int i=0;i<200;i++){targetForwardSpeed=-27;control::outerLoop(true);}
+ const float beforeBrake=targetForwardSpeed;vehiclePosition=10799;targetVehiclePosition=vehiclePosition;
+ targetForwardSpeed=-27;control::outerLoop(true);
+ check(near(targetForwardSpeed-beforeBrake,.216f,.001f),"unexpected near-end displacement brakes at the common slew, without a target-speed step");
+ printf("firmware PID: %d failures / %d checks\n",failures,checks);return failures?1:0;
+}
+'''
+run('firmware',code)
+
+# Nominal plant from reference mechanics, with its D=5 (not the vehicle D=1).
+# This is a regression of the algorithm, not a validation of the vehicle gains.
+code=fixture+r'''
+int main(){
+ for(int scenario=0;scenario<5;++scenario){
+  reset();balanceKd=5;QueuedBtReply reply;handleTunableCommand("SP 0",4,reply);
+  double x=0,v=0,theta=scenario==0?.0523598776:0,omega=0,maxTilt=0;
+  double goal=scenario==1?.1:(scenario==2?-.1:0);
+  targetVehiclePosition=rampTargetCount=goal*10800;
+  for(int i=0;i<24000;++i){
+   const double dt=CONTROL_DT;
+   if(scenario==3&&i==2000){x+=.05;v+=.1;}
+   encoder1Count=-std::lround(x*10800);remote::positionHold();
+   vehicleSpeed=v*540;pitch=balanceAngleOffset+theta*57.295779513;gyroPitchRate=omega*57.295779513;
+   if(i%4==0)control::outerLoop(false);
+   control::updateBalance();
+   const double requested=finalBalanceOutput*.0000625;
+   const double actualAcceleration=(requested-v)/.035;
+   const double angularAcceleration=51.9330535*(theta-(scenario==4?.0034906585:0))-5.72985343*omega-5.29569766*actualAcceleration;
+   v+=actualAcceleration*dt;x+=v*dt;omega+=angularAcceleration*dt;theta+=omega*dt;
+   maxTilt=std::max(maxTilt,std::fabs(theta));
+  }
+  printf("model %d: goal %.4fm final %.4fm speed %.5fm/s tilt %.4fdeg peak %.3fdeg\n",scenario,goal,x,v,theta*57.295779513,maxTilt*57.295779513);
+  check(std::fabs(x-goal)<.005,"nominal model reaches/restores parking position within 5mm");
+  check(std::fabs(v)<.005&&std::fabs(theta-(scenario==4?.0034906585:0))<.01,"nominal model reaches near-zero speed and upright");
+  check(maxTilt<.35,"nominal model remains within 20deg");
+ }
+ printf("nominal model: %d failures / %d checks; not vehicle validation\n",failures,checks);
+ return failures?1:0;
+}
+'''
+run('nominal-model',code)
+
+# Real flash scanner and actual import function; no writes to hardware.
+tree=ast.parse((fw/'test/run_param_store_regressions.py').read_text(encoding='utf-8-sig'))
+store=ast.literal_eval(next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='PROGRAM' for t in n.targets)))
+store=store[:store.index('int main() {')]
+params=read('panel/params.cpp');a=params.index('static const struct ParamSlotDef');b=params.index('static float paramDefaults',a)
+helpers='#include <cctype>\nusing std::isfinite;\n'+globals_+'\n'+ '\n'.join(re.findall(r'^(?:float|int|uint\d+_t|bool)\s+\w+\s*=\s*[^;]+;',combined,re.M))
+# Conditional historical definitions were removed, so every global occurs once.
+helpers+='\nstatic constexpr float MAX_STEP_HZ=20000;\nfloat clampf(float x,float lo,float hi){return fmaxf(lo,fminf(x,hi));}\n'
+helpers+=params[a:b]+'\nstatic float paramDefaults[ParamStore::PARAM_COUNT];\n'
+# paramSlotIndexOf returns int; extract it directly.
+start=re.search(r'^static int paramSlotIndexOf\(',params,re.M).start()
+helpers+=block(params,start)+'\n'+fn(params,'paramApply')+'\n'+fn(params,'paramApplyStored')
+store=store.replace('int main() {','int main() {')+helpers+r'''
+int main(){
+ for(unsigned i=0;i<PARAM_COUNT;i++)paramDefaults[i]=*paramSlots[i].ptr;
+ for(unsigned version:{4u,5u,6u}){
+  FakePort port(4*sizeof(Record),2);Record old={};old.magic=RECORD_MAGIC;old.version=version;old.count=PARAM_COUNT;old.seq=10;
+  for(unsigned i=0;i<PARAM_COUNT;i++)old.values[i]=999;
+  old.values[paramSlotIndexOf('O')]=1.23f;
+  old.crc=crc32(&old,RECORD_PAYLOAD_BYTES);memcpy(port.raw(0),&old,sizeof(old));
+  Store st;float values[PARAM_COUNT];auto scan=st.scan(port,values);
+  assert(scan.found&&scan.version==version&&paramApplyStored(values,scan.version));
+  assert(balanceKp==50&&balanceKd==1&&speedKp>6&&MAX_WHEEL_ACCEL_MPS2==4);
+  assert(balanceAngleOffset==1&&speedKi>0&&MAX_SPEED_ANGLE==3);
+  assert(port.eraseCount==0);
+ }
+ float values[PARAM_COUNT];fill(values,0);for(unsigned i=0;i<PARAM_COUNT;i++)values[i]=paramDefaults[i];
+ values[paramSlotIndexOf('P')]=100;values[paramSlotIndexOf('K')]=.1f;
+ values[paramSlotIndexOf('D')]=5;values[paramSlotIndexOf('O')]=2;
+ assert(paramApplyStored(values,7)&&balanceKp==100&&fabsf(speedKp-.05729578f)<.00001f&&balanceKd==1&&balanceAngleOffset==2&&speedKi>0);
+ assert(paramApplyStored(values,8)&&balanceKd==1&&balanceAngleOffset==2&&speedKi>0&&MAX_SPEED_ANGLE==3);
+ values[paramSlotIndexOf('D')]=1;
+ values[paramSlotIndexOf('P')]=45;values[paramSlotIndexOf('O')]=-.7f;values[paramSlotIndexOf('I')]=99;
+ assert(!paramApplyStored(values,FORMAT_VERSION)&&balanceKp==45&&balanceAngleOffset==-.7f&&speedKi==50);
+ puts("PASS profile v9: v4/v5/v6 gains migrated, v7/v8 K converted with O preserved and D=1, v9 tuning restored with D=1; no auto-SAVE");
+}
+'''
+run('profile',store)
+print('PASS: direct PID behavior, reference/command/arrival integration, nominal model and profile migration')
+
+# Actual estimator tick: encoder 2 activity must never change either feedback.
+est=read('control/speed_est.cpp')
+extra='\n'.join(re.search(r'^const (?:float|uint\d+_t) '+n+r'\s*=\s*[^;]+;',cfg,re.M).group(0) for n in ['ENCODER_SPEED_LPF_ALPHA','POS_DIFF_WINDOW_S','SPEED_MISMATCH_TOL_BASE','SPEED_MISMATCH_CONFIRM'])
+code=fixture.replace('void resetSpeedEstimator(){}','void resetSpeedEstimator();')+'\n'+extra+r'''
+namespace control {
+static float posDiffSpeed=0,posDiffRef=0;
+static uint8_t posDiffDivider=0,speedMismatchCount=0;
+static bool posDiffSeeded=false;
+static const uint8_t POS_DIFF_TICKS=(uint8_t)(POS_DIFF_WINDOW_S/(CONTROL_DT*4));
+static const float POS_DIFF_JUMP_COUNT=150;
+'''+fn(est,'predictVehicleSpeedKalman')+'\n'+fn(est,'correctVehicleSpeedKalman')+'\n'+fn(est,'tick100')+'\n'+fn(est,'resetSpeedEstimator')+r'''
+}
+int main(){
+ reset();QueuedBtReply reply;handleTunableCommand("SV 6",4,reply);
+ SPEED_KALMAN_R_LOW_SPEED=.2f;SPEED_KALMAN_R_NORMAL=.08f;speedKalmanP=1;
+ encoderSpeed1=encoderSpeed2=vehicleSpeed=0;lastEncoder1Count=lastEncoder2Count=0;
+ for(int i=0;i<120;i++){
+  encoder2Count+=(i%2?1000:-2000);
+  control::tick100();remote::positionHold();
+ }
+ check(vehiclePosition==0&&rawVehicleSpeed==0&&vehicleSpeed==0,"encoder2 pulses cannot move position or velocity feedback");
+ check(rawSpeedEncoderMode==1&&encoder1Trusted&&!encoder2Trusted,"fixed encoder1 source survives stationary encoder1 and active encoder2");
+ for(int i=0;i<20;i++){encoder1Count-=1;encoder2Count+=10000;control::tick100();remote::positionHold();}
+ check(near(vehiclePosition,20)&&rawVehicleSpeed>4.9f&&rawVehicleSpeed<5.1f,"encoder1 position and velocity retain their full scale, without averaging");
+ encoder1Trusted=false;encoder2Trusted=true;remote::captureCurrentPositionTarget();
+ check(near(vehiclePosition,20)&&near(targetVehiclePosition,20),"target capture uses encoder1 even if diagnostic flags differ");
+ control::tick100();check(rawSpeedEncoderMode==1&&encoder1Trusted&&!encoder2Trusted,"encoder2 never becomes an automatic fallback");
+ control::resetSpeedEstimator();
+ encoder1Count-=1;control::tick100();
+ check(near(rawVehicleSpeed,2)&&near(vehicleSpeed,2),"one encoder pulse uses exactly one alpha=.4 filter, no Kalman delay");
+ const float held=vehicleSpeed,oldP=speedKalmanP,oldQ=speedKalmanQ;
+ imuForwardAccelFilteredG=100;imuSpeedPredictionTrust=1;balanceOutput=1000000;
+ for(int i=0;i<40;i++)control::predictVehicleSpeedKalman();
+ check(near(vehicleSpeed,held)&&speedKalmanP==oldP&&speedKalmanQ==oldQ,"IMU and PD output cannot alter PID speed between encoder samples");
+ control::tick100();
+ check(near(vehicleSpeed,1.2f),"no new pulse decays through only the existing encoder LPF");
+ vehicleSpeed=99;control::correctVehicleSpeedKalman(-.5f);
+ check(near(vehicleSpeed,-.5f),"already-filtered speed is passed through without another estimator");
+ control::resetSpeedEstimator();control::tick100();
+ check(vehicleSpeed==0&&encoderSpeed1==0&&rawVehicleSpeed==0,"reset clears filter memory and count baseline without a phantom pulse");
+ printf("encoder1 isolation: %d failures / %d checks\n",failures,checks);return failures?1:0;
+}
+'''
+run('encoder1-isolation',code)

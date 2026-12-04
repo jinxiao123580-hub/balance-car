@@ -1,9 +1,9 @@
 # balance_car_bridge 默认参数（ROS 1 Melodic，私有参数 ~name 的默认值）
 #
 # 用法：
-#   roslaunch balance_car_bridge bridge.launch                      # 读本文件
-#   roslaunch balance_car_bridge bridge.launch baud:=9600           # 命令行覆盖
-#   rosrun balance_car_bridge balance_car_bridge_node.py _port:=/dev/ttyTHS1
+#   roslaunch balance_car_bridge bridge.launch                      # 读本文件（默认只读）
+#   roslaunch balance_car_bridge bridge.launch baud:=9600           # 蓝牙显式覆盖
+#   rosrun balance_car_bridge balance_car_bridge_node.py _port:=/dev/ttyTHS1 _baud:=115200
 #
 # 注意：本文件顶层键必须等于节点名 balance_car_bridge（私有参数命名空间），
 #       否则 ~port 等参数读不到、会退回代码内默认值。
@@ -11,9 +11,9 @@ balance_car_bridge:
   # --- 串口 -------------------------------------------------------------
   # Jetson 40-pin 排针 UART1 通常是 /dev/ttyTHS1；USB-TTL 适配器是 /dev/ttyUSB0。
   port: /dev/ttyUSB0
-  # 9600 8N1 —— 与当前固件（software/firmware/src/core/cfg.h 的 BT_BAUD，USART3/JDY-23 链路）一致。
-  # 未来改有线 UART 并同步把 cfg.h 的 BT_BAUD 改成 115200 后，这里再改成 115200。
-  baud: 9600
+  # 有线 UART：Jetson /dev/ttyTHS1 ↔ STM32 USART2，115200 8N1（本链路默认）。
+  # 蓝牙 JDY-23 链路是 9600：用蓝牙时必须显式 baud:=9600；本包不改固件蓝牙 9600。
+  baud: 115200
 
   # --- 坐标系 -----------------------------------------------------------
   frame_id: base_link
@@ -33,10 +33,39 @@ balance_car_bridge:
 
   # --- 速度命令通路 /cmd_vel → 固件 SP --------------------------------
   cmd_vel_topic: /cmd_vel
-  # 多久没有 /cmd_vel 就发一次 SP 0（看门狗），秒。
+  # 多久没有 /cmd_vel 就撤销速度（发一次 SP 0 并停止心跳），秒。
   cmd_vel_timeout: 0.5
-  # 命令下发最高频率（Hz）：9600 波特下遥测+命令共用一条 TX，命令必须节流。
+  # 命令下发最高频率（Hz）：遥测+命令共用一条 TX，命令必须节流。
   cmd_vel_rate: 10.0
   # SP 限幅，单位 count/50ms（固件接口：SP>0=后退）。
-  # SP=8 ≈ 14.8 mm/s，是固件实测的临界起步档；不要盲目放大（默认上限 30）。
+  # SP=8 ≈ 14.816 mm/s（面板 ≈14.8），是固件实测的临界起步档；不要盲目放大。
   max_sp: 8.0
+  # 限速单位来源：auto = 优先用车端 ? 回显的 MS=（解析不到回退 max_sp）；
+  # config = 只用上面的 max_sp。两种模式都**不写**车端 MS。
+  max_sp_source: auto
+
+  # --- 控制权仲裁（默认只读，必须显式接管才允许 /cmd_vel 写串口） ------
+  # false：启动/串口连上/重连都不发运动命令，只能 rosservice call ~takeover。
+  # true ：启动即显式接管（串口连上后发一次 SP 0），仅用于明确要控车的演示。
+  control_enabled: false
+  takeover_service: ~takeover     # std_srvs/Trigger
+  release_service: ~release       # 发一次 SP 0 后回只读
+  stop_service: ~stop             # 任何状态都发 ST + SP 0 并置未接管（~estop 为别名）
+  # 接管后无有效 cmd_vel 这么久自动释放回只读，秒。
+  roi_timeout_s: 5.0
+  # SP 心跳周期，秒；允许 0.10~0.20，越界钳位并告警（固件 SP 超时 500ms）。
+  # 只在“已接管且 cmd_vel 在有效期内”发送；上游断流后心跳停止。
+  sp_heartbeat_s: 0.15
+  # 仲裁状态（std_msgs/String，如 "control=readonly reason=startup max_sp=..."）。
+  bridge_state_topic: /balance_car/bridge_state
+
+  # --- 参数下发通道（默认禁用） ----------------------------------------
+  # raw_cmd 话题（std_msgs/String）：仅在已接管且 enable_raw_cmd=true 时受理，
+  # 且只允许只读查询 '?' / '!'；O/P/D/K/X/.../SAVE/LOAD/DEF 一律 REJECT。
+  raw_cmd_topic: /balance_car/raw_cmd
+  # 固件回显/仲裁动作话题（std_msgs/String）：PAR:/SP ok/ERR:/REJECT: 一行一条。
+  reply_topic: /balance_car/reply
+  # raw 命令最高下发频率（Hz）；遥测与命令共用一条 TX，必须节流。
+  raw_cmd_max_hz: 10.0
+  # 默认 false：整个 raw 通道关闭（消息被忽略，不写串口）。
+  enable_raw_cmd: false

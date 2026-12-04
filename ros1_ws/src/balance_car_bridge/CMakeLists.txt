@@ -9,7 +9,7 @@ project(balance_car_bridge)
 ##   cd ros1_ws && catkin_make -DPYTHON_EXECUTABLE=/usr/bin/python3
 ##
 ## 本包没有 C++ 代码；catkin_python_setup() 把 src/balance_car_bridge/ 安装成
-## Python 包（protocol / command 纯标准库模块），catkin_install_python() 安装节点脚本。
+## Python 包（protocol / command / arbitration 纯标准库模块），catkin_install_python() 安装节点脚本。
 
 find_package(catkin REQUIRED COMPONENTS
   rospy
@@ -42,7 +42,7 @@ install(DIRECTORY tools
   PATTERN "*.pyc" EXCLUDE
 )
 
-## 测试说明：解析器与命令映射是纯 Python（不依赖 ROS 运行时），因此不挂 catkin 测试，
+## 测试说明：解析器、命令映射与仲裁是纯 Python（不依赖 ROS 运行时），因此不挂 catkin 测试，
 ## 手动执行即可（宿主机 py2.7 / py3.6 二选一）：
-##   cd src/balance_car_bridge && python3 -m pytest test/test_protocol.py -v
-##   cd src/balance_car_bridge && python  -m pytest test/test_protocol.py -v
+##   cd src/balance_car_bridge && python3 -m pytest test/ -v
+##   cd src/balance_car_bridge && python  -m pytest test/ -v

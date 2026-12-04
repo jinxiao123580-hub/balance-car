@@ -12,13 +12,18 @@ STM32F407 平衡车通过串口发 ASCII 遥测（D 帧 1 Hz / G 帧 4 Hz），�
 | `/odom` | `nav_msgs/Odometry` | G 帧（≈4 Hz） |
 | `/tf`（`odom`→`base_link`） | `tf2_ros.TransformBroadcaster` | G 帧（≈4 Hz） |
 | `/balance_car/state` | `std_msgs/Float32MultiArray` | 每个 D/G 帧（≈5 Hz） |
+| `/balance_car/raw_cmd`（**订阅**） | `std_msgs/String` | 默认禁用；启用且已接管后只接受 `?` / `!` 只读查询（见 §5.1） |
+| `/balance_car/reply`（**发布**） | `std_msgs/String` | 每条固件回显一行（`PAR:/SP ok/ERR:`）+ 仲裁动作 + `REJECT: ...` |
+| `/balance_car/bridge_state`（**发布**，latched） | `std_msgs/String` | 控制权状态：`control=readonly|taken_over reason=... max_sp=...` |
 
-命令通路（R1 最小闭环）：`/cmd_vel`（`geometry_msgs/Twist`）→ 限幅 → 固件 `SP`；
-0.5 s 无 `/cmd_vel` 自动 `SP 0`；服务 `~estop`（`std_srvs/Trigger`）→ **先 `ST`、再 `SP 0`（双保险）**。
-`ST` 是 **v0.3 固件（2026-11-25 commit `8727178`）** 的整词急停：清速度指令/运动积分 + 两路 STEP
-立即停，下一拍直立 PD 重新接管（车原地站住、不断电）。**旧固件**对 `ST` 回 `ERR:unknown cmd`
-（节点按 warning 记录，无害），回退由随后的 `SP 0` 完成。固件另有 SP 链路 500 ms 超时看护
-（`SP_CMD_TIMEOUT_MS=500`），是主机看门狗之外的第二层保护。
+命令通路（命令接口层：默认只读 + 显式接管）：`/cmd_vel`（`geometry_msgs/Twist`）→ 限幅 →
+固件 `SP`，但**只有显式接管后**才会写串口。服务（`std_srvs/Trigger`）：
+`~takeover`（接管，接管瞬间发一次 `SP 0`）、`~release`（发 `SP 0` 回只读）、
+`~stop`（任何状态都发 `ST` + `SP 0` 并置只读；`~estop` 为别名）。
+接管后 `~roi_timeout_s`（默认 5 s）无有效 `/cmd_vel` 自动释放；`~cmd_vel_timeout`
+（0.5 s）断流立即撤销速度并停心跳。SP 心跳默认 **0.15 s**（固件 `SP_CMD_TIMEOUT_MS=500`）。
+**串口重连不抢控制权**：只读重连只发 `?`；已接管重连重发 `SP 0` 并保持接管。
+状态发到 `/balance_car/bridge_state`（`std_msgs/String`）。
 
 ---
 
@@ -34,12 +39,12 @@ ros1_ws/                                   # catkin 工作区
     ├── src/balance_car_bridge/
     │   ├── __init__.py
     │   ├── protocol.py                    # 纯标准库解析器（D/G 帧，py2.7+py3.6）
-    │   └── command.py                    # cmd_vel→SP + ST 急停常量（符号/限幅/格式化，py2.7+py3.6）
+    │   └── command.py                    # cmd_vel→SP + ST 急停 + raw 命令校验（py2.7+py3.6）
     ├── scripts/balance_car_bridge_node.py # rospy 节点（shebang `#!/usr/bin/env python`）
     ├── launch/bridge.launch               # XML launch（launch-arg 覆盖 config/bridge.yaml）
     ├── config/bridge.yaml                 # 默认参数（私有参数 ~port 等）
     ├── tools/replay.py                    # 无车回放；--dry-run 可完全离线
-    └── test/test_protocol.py              # pytest：真实日志回归 + 命令映射 + 3.6 语法自检
+    └── test/                              # pytest：真实日志回归 + 命令映射 + raw 校验矩阵
 ```
 
 ---
@@ -130,34 +135,46 @@ cd ros1_ws
 catkin_make                     # py2 路径（Melodic 默认）；py3 路径见 §2.1
 source devel/setup.bash
 
-# 实车（USB-TTL）；注意 baud 必须与固件一致
-roslaunch balance_car_bridge bridge.launch port:=/dev/ttyUSB0 baud:=9600
+# 有线 UART（Jetson /dev/ttyTHS1 ↔ STM32 USART2）：115200 8N1，默认
+roslaunch balance_car_bridge bridge.launch port:=/dev/ttyTHS1 baud:=115200
 
-# Jetson 40-pin UART1
-roslaunch balance_car_bridge bridge.launch port:=/dev/ttyTHS1 baud:=9600
+# 蓝牙 JDY-23 链路是 9600：用蓝牙必须显式 baud:=9600（本包不改固件蓝牙）
+roslaunch balance_car_bridge bridge.launch port:=/dev/rfcomm0 baud:=9600
 ```
 
-> **波特率**：默认 `9600 8N1`，与当前固件 `software/firmware/src/core/cfg.h` 的
-> `BT_BAUD = 9600`（`telemetry.cpp` 的 `begin()` 用的就是它，BLE/JDY-23 阶段）一致。
-> **未来改有线 UART 时**：先把 `cfg.h` 的 `BT_BAUD` 改成 115200，再把 `config/bridge.yaml`
-> 与 launch 的 `baud` 改成 115200（两边必须同步）。波特率不对时节点会打印
-> “行缓冲超过 8192 B 仍无换行…检查波特率”的警告，而不是解析出乱数据。
+> **波特率**：本包默认 **115200 8N1**，对应有线 UART（Jetson `/dev/ttyTHS1` ↔ STM32
+> `USART2`）。蓝牙 JDY-23 链路是固件侧的 **9600**：用蓝牙时必须显式 `baud:=9600`，
+> **不要**改固件蓝牙波特率。波特率不对时节点会打印“行缓冲超过 8192 B 仍无换行…检查波特率”
+> 的警告，而不是解析出乱数据。
+而不是解析出乱数据。
 
 ### 3.5 参数（`config/bridge.yaml` / launch-arg 可覆盖）
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `~port` | `/dev/ttyUSB0` | 串口设备（排针 UART 用 `/dev/ttyTHS1`） |
-| `~baud` | `9600` | 8N1；与固件 `BT_BAUD=9600`（BLE 阶段）一致；未来有线 115200 需固件同步改 |
+| `~baud` | `115200` | 8N1；有线 UART 默认；用蓝牙必须显式 `baud:=9600`（不改固件） |
 | `~frame_id` | `base_link` | `/odom.child_frame_id`、`/tf` child、`/imu.header.frame_id` |
 | `~odom_frame` | `odom` | `/odom.header.frame_id`、`/tf` parent |
 | `~publish_rate` | `20.0` | rospy.Timer 频率，须 ≥ D1+G4=5 Hz |
 | `~input_topic` | `""` | 非空 → 回放模式，不开串口 |
 | `~reconnect_backoff` | `1.0` | 串口断线重连退避秒 |
 | `~cmd_vel_topic` | `/cmd_vel` | 速度命令订阅话题 |
-| `~cmd_vel_timeout` | `0.5` | 看门狗：超时发 `SP 0`（秒） |
-| `~cmd_vel_rate` | `10.0` | 命令下发最高频率 Hz（9600 波特下必须节流） |
-| `~max_sp` | `8.0` | SP 限幅（count/50ms，+ = 后退）≈14.8 mm/s |
+| `~cmd_vel_timeout` | `0.5` | 上游断流：发一次 `SP 0` 并停止心跳（秒） |
+| `~cmd_vel_rate` | `10.0` | 命令下发最高频率 Hz（遥测与命令共用 TX，必须节流） |
+| `~max_sp` | `8.0` | SP 限幅（count/50ms，+ = 后退）= 14.816 mm/s（面板 ≈14.8） |
+| `~max_sp_source` | `auto` | `auto` 用车端 `?` 回显 `MS=`；`config` 只用 `~max_sp`（都不写 MS） |
+| `~control_enabled` | `false` | false=启动只读；true=启动即显式接管 |
+| `~takeover_service` | `~takeover` | 接管服务名（Trigger） |
+| `~release_service` | `~release` | 释放服务名（Trigger） |
+| `~stop_service` | `~stop` | 安全停止服务名（Trigger；`~estop` 别名） |
+| `~roi_timeout_s` | `5.0` | 接管后无有效 cmd_vel 自动释放（秒） |
+| `~sp_heartbeat_s` | `0.15` | SP 心跳周期（0.10~0.20，越界钳位并告警） |
+| `~bridge_state_topic` | `/balance_car/bridge_state` | 仲裁状态（`control=readonly|taken_over ...`） |
+| `~enable_raw_cmd` | `false` | raw 通道总开关；开启后仍需已接管，且只允许 ? / ! |
+| `~raw_cmd_topic` | `/balance_car/raw_cmd` | 参数下发话题（`std_msgs/String`，一行固件命令，见 §5.1） |
+| `~reply_topic` | `/balance_car/reply` | 固件回显 / `REJECT` 话题（`std_msgs/String`，一行一条） |
+| `~raw_cmd_max_hz` | `10.0` | raw 命令最高下发频率 Hz |
 
 ---
 
@@ -173,8 +190,12 @@ rostopic hz /tf                    # 预期 ≈4 Hz（odom -> base_link）
 rostopic echo -n1 /tf              # 应看到 frame_id: odom / child_frame_id: base_link；
                                    # translation.x 随车速变化、rotation 恒单位四元数
 rosbag record -O /tmp/r1.bag /imu /odom /balance_car/state /tf
-```
 
+# 默认只读：先显式接管，/cmd_vel 才会落串口
+rosservice call /balance_car_bridge/takeover
+rostopic echo /balance_car/bridge_state       # control=taken_over reason=... max_sp=...
+rosservice call /balance_car_bridge/release   # 发 SP 0 回只读
+rosservice call /balance_car_bridge/stop      # ST + SP 0，置未接管（安全动作）
 > **为什么这里不用 `rosrun tf tf_echo`**：Jetson 18.04 / Melodic 只装了 `ros-melodic-tf2`，
 > `tf` 包（含 `tf_echo`）未安装，`rosrun tf tf_echo odom base_link` 会直接报
 > `[rospack] Error: package 'tf' not found`（2026-11-25 实测）；`tf2_echo` 属 `tf2_tools`，默认也没装。
@@ -190,21 +211,51 @@ fall_stop_count, device_ms]`。
 
 ## 5. 命令通路（安全相关，务必读）
 
+* **默认只读**：节点启动、串口连上/重连、存活期间都不发运动命令（只发 `?` 查询）。
+  只有 `~takeover`（或 `~control_enabled:=true`）之后 `/cmd_vel` 才会落串口。
 * `/cmd_vel` 只取 `linear.x`（m/s，+ = 前进）；映射集中在 `command.py`：
   `SP = -linear.x × (1000 / 1.852)` —— **固件接口 `SP>0 = 后退`**，这是全包唯一取反点。
-* 限幅：`~max_sp`（默认 8 count/50ms ≈ 14.8 mm/s）。固件自己还有默认 30 的上限，
-  但 R1 不依赖它。**别盲目放大 `max_sp`**：固件注释里 SP=8 已是速度环临界起步档。
-* 看门狗：`~cmd_vel_timeout`（0.5 s）内没有 `/cmd_vel` → 发一次 `SP 0`；串口重连成功时
-  也会先发 `SP 0`；节点退出时发 `SP 0`。v0.3 固件自身也有 **SP 链路 500 ms 超时看护**
-  （`speedCmd != 0` 且 500 ms 无新 SP → 固件清速度指令/运动积分），主机看门狗是第二层。
-* 急停：`rosservice call /balance_car_bridge/estop` → **先 `ST`、再 `SP 0`（双保险）**。
-  `ST` 是 v0.3+ 固件的整词急停（清速度指令/运动积分 + 两路 STEP 立即停，下一拍直立 PD
-  重新接管、车原地站住）；**旧固件**会回 `ERR:unknown cmd`（节点记 warning，无害），
-  `SP 0` 仍把速度指令归零。注意 `~estop`/`ST` 都**不是 latch**：再次收到 `/cmd_vel`
-  会重新动，联调务必让车悬空/垫起。
+* 限幅：有效 `max_sp`（`auto` 用车端 `?` 回显的 `MS=`，缺省回退 `~max_sp=8`）。
+  8 count/50ms = **14.816 mm/s**（面板 ≈14.8）；日志/状态同时显示两种单位。
+  **不写车端 `MS`**，也不靠改 K/I/X 补差；不要盲目放大。
+* 接管后 SP 心跳 `~sp_heartbeat_s=0.15 s`（固件 SP 超时 500 ms，留裕量）；只在
+  “已接管且 cmd_vel 在有效期内”发送。`~cmd_vel_timeout`（0.5 s）断流 → 发一次
+  `SP 0` 撤销并停止心跳，**不会用心跳维持旧速度**。
+* 释放：`~release` 发一次 `SP 0` 回只读；`~roi_timeout_s`（默认 5 s）无有效 cmd_vel
+  自动释放。重连不自动接管：只读重连只发 `?`；已接管重连重发 `SP 0` 并保持接管。
+* 安全停止：`rosservice call /balance_car_bridge/stop`（`~estop` 别名）→ 任何状态都
+  先 `ST`、再 `SP 0`，并把状态置为未接管。`ST` 是 v0.3+ 固件整词急停；旧固件回
+  `ERR:unknown cmd`（warning），`SP 0` 仍生效。`ST` 不是 latch，但重新运动必须先接管。
 * `angular.z` 被忽略（固件转向环 T/U=0 关闭），只在日志里按 10 s 节流告警。
 * 串口写和串口读在同一后台线程上用一把写锁串行化；写失败只告警并等读线程重连，不阻塞 ROS 回调。
-  命令回显（`SP ok ...`）会被识别为“非遥测行”，不计坏帧。
+
+### 5.1 参数下发通道（`~raw_cmd_topic` → 串口 → `~reply_topic`）
+
+演示/调试用：一条话题消息直接发固件**只读查询**（不改固件、不烧录），固件回显原样发到话题上。
+
+| 项 | 内容 |
+| --- | --- |
+| 开关 | `~enable_raw_cmd` 默认 **false**：通道关闭，消息被忽略（不写串口） |
+| 前置 | 即使开启，也必须已接管（`~takeover`）；否则 `REJECT: read-only interface` |
+| 输入 | `~raw_cmd_topic`（默认 `/balance_car/raw_cmd`），`std_msgs/String`，`msg.data` 是一行命令，**不含换行** |
+| 校验 | `command.validate_raw_command()`：只允许 `?` / `!` |
+| 限速 | `~raw_cmd_max_hz`（默认 10 Hz） |
+| 下发 | 与 `/cmd_vel` **同一个**串口写口（`_SerialReader.write_line`），格式 `line + "\n"` |
+| 回显 | `~reply_topic`（默认 `/balance_car/reply`）：固件回显原样发出；拒绝发 `REJECT: <reason>` |
+
+**放行**：只有只读查询 `?`（`PAR: ...`）与 `!`（诊断信息）。
+
+**拒绝**（固定返回 `REJECT: read-only interface`，不写车端）：
+`O`/`P`/`D`/`K`/`X`/`I`/`N`/`M`/`Y` 等 22 项单字母参数、`MS`/`SV`/`EG`、
+`SAVE`/`LOAD`/`DEF`、`SP`/`ST`；空行、> 32 字符、控制字符/换行、非 ASCII、
+非字母前缀也会被拒绝并给出结构原因。
+
+```bash
+# 先接管；raw 通道需 launch 时 enable_raw_cmd:=true
+rosservice call /balance_car_bridge/takeover
+rostopic pub -1 /balance_car/raw_cmd std_msgs/String "data: '?'"      # 回显 PAR: ... MS=...
+rostopic pub -1 /balance_car/raw_cmd std_msgs/String "data: 'O 3.0'"  # REJECT: read-only interface
+```
 
 ---
 
@@ -267,10 +318,10 @@ D 帧 74 列全部映射在 `protocol.D_COLUMNS`（列号/名称/缩放/单位�
 cd ros1_ws/src/balance_car_bridge
 
 # 宿主 Python 3.6（任务验收；需 python3-pytest 或 pip3 install pytest）
-python3 -m pytest test/test_protocol.py -v
+python3 -m pytest test/ -v
 
 # 宿主 Python 2.7（只有 Melodic 官方 rospy 的机器；需 python-pytest）
-python  -m pytest test/test_protocol.py -v
+python  -m pytest test/ -v
 ```
 
 覆盖：
@@ -282,27 +333,32 @@ python  -m pytest test/test_protocol.py -v
 * 前向兼容：固件以后加列时老列仍按表解析；
 * 预留接口：`parse_binary_frame()`（协议 v1：magic+CRC16）签名存在且显式 `NotImplementedError`；
 * 单位换算与 `cmd_vel → SP` 符号/限幅/格式化（`SP>0=后退`，前进必须为负）；
-* 源码 3.6 语法自检：对 protocol/command/node/replay/setup 逐个
+* raw 参数通道准入矩阵（`test/test_raw_command.py`）：只剩 `?`/`!` 只读查询放行；
+  22 项单字母、`MS/SV/EG`、`SAVE/LOAD/DEF`、`SP/ST` 全部返回固定
+  `read-only interface`；空行、> 32 字符、控制字符/换行、非 ASCII、非字母前缀
+  也拒绝且原因可读；
+* 控制权仲裁（`test/test_arbitration.py`，假串口 + 假时钟）：默认只读零写入、
+  未接管 cmd_vel 不落串口、接管后 SP 与心跳 ≤0.2 s、只读/已接管重连、
+  release/stop、ROI 自动释放、上游断流撤销、`MS=` 解析且不写 MS、raw 开关；
+* 源码 3.6 语法自检：对 protocol/command/arbitration/node/replay/setup 逐个
   `ast.parse(source, feature_version=(3, 6))`（该 API 需 py3.8+，py2/3.6 宿主上自动 skip）。
 
 日志目录不随包安装，可用 `BALANCE_CAR_LOG_DIR=<dir>` 覆盖；目录不存在时相关用例 `skip`。
 
 关于 Python 2.7 的说明（诚实记录）：
 
-* 本机（Windows）**没有 python2 解释器**，因此没有实跑 `python2 -m pytest` /
-  `python2 -m py_compile`；交付前用 **Python 3.6 的 `ast.parse(feature_version=(3,6))`**
-  做了 3.6 语法自检，并用 `lib2to3` 的 **Python 2 语法解析** + 人工排查
-  （禁 f-string、类型注解、dataclass、walrus）做了语法级检查。
-* 在 Jetson（18.04 自带 Python 2.7）上第一次跑 py2 路径时，如遇语法/运行问题，
-  先看 `python -m py_compile` 的报错行——本包已避免 3.x 专有语法，残留问题更可能是
-  pyserial/rospy 版本差异，而不是业务代码。
+* 本机（Windows）**没有 python2 解释器**，宿主机只用 py3 跑同一套 pytest；
+  **Jetson 上已实跑 `python2 -m pytest test/ -q`（Python 2.7.17 / pytest 3.3.2）全量通过**
+  （2026-11-27，含新增 raw 校验矩阵）。
+* 源码另用 **Python 3.6 的 `ast.parse(feature_version=(3,6))`** 做 3.6 语法自检 + 人工排查
+  （禁 f-string、类型注解、dataclass、walrus）。
 
 ---
 
 ## 9. 已知限制
 
-1. **波特率跟随固件阶段**：默认 **9600**（当前固件 `BT_BAUD=9600`，BLE/JDY-23 阶段）。
-   未来改有线 UART 时，固件 `cfg.h` 与 `config/bridge.yaml`/launch 必须同步改到 115200。
+1. **波特率分两条链路**：本包默认 **115200**（有线 UART，Jetson `/dev/ttyTHS1`）；
+   蓝牙 JDY-23 链路是固件侧 9600，用蓝牙时必须显式 `baud:=9600`，本包不改固件。
 2. **R1 的 `/imu` 角速度只有 1 Hz、且无加速度计**（明确设计，不是 bug）：陀螺只在 D 帧（列 3），
    G 帧没有；4 Hz 的 `/imu` 里 `angular_velocity.y` 是最近 D 帧值（最多约 1 s 旧），
    `linear_acceleration` 全置 0 且协方差对角线 `-1`（未知）。
@@ -315,9 +371,10 @@ python  -m pytest test/test_protocol.py -v
 6. **标度依赖编码器标定**（10.8 count/mm、1 count/50ms=1.852mm/s），换轮径/细分/编码器需重标；
    交接记录里第二路编码器曾间歇无计数、两轮尺度未统一 —— 做 `/odom` 前要修。
 7. **无 CRC/校验**：解析器只靠“标签+列数+全整数”过滤坏帧，节点日志统计坏行数。
-8. **急停不是 latch**：`ST` 是 v0.3 固件起的命令级瞬时急停（旧固件无 `ST`，回 `ERR:unknown cmd`，
-   节点记 warning）；`~estop` 双发 `ST`+`SP 0`。收到新的 `/cmd_vel` 会恢复运动，不是安全闩锁。
-9. **回放模式没有串口**：此时 `/cmd_vel`、`~estop` 会告警“命令未下发”，属预期。
+8. **停止/急停不是 latch**：`~stop`/`~estop` 发 `ST`+`SP 0` 并置未接管；
+   要再动必须重新 `~takeover`。旧固件无 `ST`（回 `ERR:unknown cmd`，节点 warning），
+   `SP 0` 仍生效。
+9. **回放模式没有串口**：此时 `~takeover` 会被拒绝，`/cmd_vel` 与 raw 均不下发，属预期。
 10. **未在真机/Jetson 上验证**：本机无 ROS，已通过 pytest、`py_compile`、
     `ast.parse(feature_version=(3,6))` 与“伪造 rospy/pyserial”的节点管线桩测试；
     首次上 Jetson 按 §4 的命令逐条验收。
@@ -346,8 +403,27 @@ python  -m pytest test/test_protocol.py -v
 
 ---
 
-## 11. 变更记录
-
+* 2026-12-04 **v0.4（命令接口层最小修正：默认只读 + 显式接管）**：
+  - 默认只读：启动/串口连上/重连都不发运动命令（旧版连上即 `SP 0` 已移除）。
+  - 新增 `~takeover` / `~release` / `~stop`（Trigger）、`~roi_timeout_s=5.0`、
+    `~control_enabled=false`；状态发 `/balance_car/bridge_state`。
+  - 串口重连不抢控制权：只读重连只发 `?`；已接管重连重发 `SP 0` 并保持接管。
+  - SP 心跳 0.5→**0.15 s**（钳 0.10~0.20）；上游断流撤销后心跳停止。
+  - 限速单位：`~max_sp_source=auto` 用车端 `?` 回显 `MS=`，日志/状态显示
+    `count/50ms = mm/s`；**不写车端 MS**。
+  - raw 通道默认禁用；启用后必须已接管且只允许 `?`/`!`；写命令一律
+    `REJECT: read-only interface`。
+  - 默认波特率改 **115200**（有线 UART）；蓝牙需显式 `baud:=9600`。
+  - 新增 `test/test_arbitration.py`（假串口/假时钟）覆盖仲裁、重连、心跳、断流、单位、raw。
+* 2026-11-27 **v0.3（参数下发通道，不改固件）**：
+  - 新增 `~raw_cmd_topic`（默认 `/balance_car/raw_cmd`，`std_msgs/String`）：一行固件命令
+    → `command.validate_raw_command()` 校验 → 按 `~raw_cmd_max_hz`（默认 10 Hz）限速
+    → 走与 `/cmd_vel` **相同的**串口写口下发。
+  - 新增 `~reply_topic`（默认 `/balance_car/reply`，`std_msgs/String`）：固件每条非 D/G
+    回显原样发出；raw 被拒绝/限速/串口不可用时发 `REJECT: <reason>`（演示可见）。
+  - `SP`/`ST` 仍只走 `/cmd_vel` / `~estop`，raw 通道显式拒绝；`SAVE` 等整词命令不开放。
+  - 新增 `test/test_raw_command.py`（允许/拒绝矩阵）；Jetson py2.7 全量 pytest 通过。
+  - 默认参数、无人发消息时行为与旧版一致（订阅存在但空转）。
 * 2026-11-25 **v0.2**（跟随固件 v0.3，commit `8727178`）：
   - `~estop` 改为 **先 `ST` 再 `SP 0` 双保险**；旧固件对 `ST` 的 `ERR:unknown cmd` 回显
     由节点按 **warning** 节流记录（不是 error，不刷屏）。

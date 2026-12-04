@@ -1,0 +1,31 @@
+{
+  "status": "compiled_unflashed_experimental",
+  "environment": "pid_step",
+  "profile": 9,
+  "firmware": "20261201T",
+  "artifacts": {
+    "firmware.bin": "4e748d6c3c70d18eda1bfa873936d572cde9b74b33da09de3770b1b93cb2d0ad",
+    "firmware.elf": "3e3c458a11279747bb000f0668fe3edd9f7b07be49de39a3eb39eab91f2fe3c9",
+    "firmware.hex": "a578fffc8b064def0f9cdbb0f4bc2175c44545bae67abc2e8426b51f9d0a268d"
+  },
+  "sources": {
+    "software/firmware/platformio.ini": "08bbfb2b1670e22ae57a96a9fa7c729c8008a3c60d184385d72df02f8d5bfd05",
+    "software/firmware/src/core/state.h": "6ced0ac14a20867725a44dbd6c3dd572c5ba407de339e5ff733b1a7c447f7c54",
+    "software/firmware/src/control/step_pid.h": "bb397031c13c5b3a1aae679f96960b7b523a441a2795fcaa00449669759800de",
+    "software/firmware/src/control/balance.cpp": "ba30fff371c170fc7688cfdd02860d2a5a344b9a4e7a989191fa07ba7e5ed1be",
+    "software/firmware/src/control/cascade.cpp": "d318a12646bc60f0bf7c4935f549845782917c33726622882f57d33953da93a2",
+    "software/firmware/src/panel/cmd.cpp": "6922f4e18dd416aa6cc31f73eedf5397f426e72827416b622e9ba76e16c4c4e1",
+    "software/firmware/src/panel/params.cpp": "ad2f4825ee3f32c961b45f1dcf32324036674acb4e58baacfd0ac02aefef96d1",
+    "software/firmware/src/panel/param_store.h": "67d0b61e77c6cd304abe7009b72a284b86bd74bee8f2f96ff00038558aabdcd9",
+    "software/firmware/src/panel/telemetry.cpp": "fbe89c7937c379172d797bc168024f31392e0271b877762e38cf9298b6e7e8c0",
+    "software/ble-panel/ble_tune_panel.py": "1115374df502c0414727355185b1212237cf5e7579a9825822bf8399be1c0116",
+    "software/firmware/test/run_direct_pid_regressions.py": "59e2e347fc52445b0a9f6c7eb024cb0be4feecd61e778022111b3d4909325860"
+  },
+  "validation": {
+    "behavior_checks": 44,
+    "nominal_reference_D5_checks": 15,
+    "vehicle_D1_model": "did not converge in reference mechanics; physical validation outstanding",
+    "panel": "profile9 gate; I/N; 50/1000mm; BLE unchanged"
+  },
+  "notes": "docs/validation/SPEED-PI-TILT-20261201.md"
+}

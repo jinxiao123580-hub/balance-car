@@ -1,0 +1,26 @@
+test_all_legacy_values_match_frozen_shadow_across_boundaries (test_observation_contract.ObservationContractChecks.test_all_legacy_values_match_frozen_shadow_across_boundaries) ... ok
+test_reported_target_is_never_promoted_to_independent_truth (test_observation_contract.ObservationContractChecks.test_reported_target_is_never_promoted_to_independent_truth) ... ERROR
+test_waiting_and_paired_rmse_declare_reported_domain (test_observation_contract.ObservationContractChecks.test_waiting_and_paired_rmse_declare_reported_domain) ... ERROR
+
+======================================================================
+ERROR: test_reported_target_is_never_promoted_to_independent_truth (test_observation_contract.ObservationContractChecks.test_reported_target_is_never_promoted_to_independent_truth)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\test_observation_contract.py", line 22, in test_reported_target_is_never_promoted_to_independent_truth
+    self.assertEqual(row['reported_pitch_deg'],row['actual_pitch_deg'])
+                     ~~~^^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'reported_pitch_deg'
+
+======================================================================
+ERROR: test_waiting_and_paired_rmse_declare_reported_domain (test_observation_contract.ObservationContractChecks.test_waiting_and_paired_rmse_declare_reported_domain)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\test_observation_contract.py", line 36, in test_waiting_and_paired_rmse_declare_reported_domain
+    contract=shadow.state()['observation_contract']
+             ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'observation_contract'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.150s
+
+FAILED (errors=2)

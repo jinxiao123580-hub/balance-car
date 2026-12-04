@@ -1,19 +1,28 @@
 <launch>
   <!--
-    balance_car_bridge —— ROS 1 Melodic 串口桥（R1：遥测 + 最小速度命令）
+    balance_car_bridge —— ROS 1 Melodic 串口桥（命令接口层：默认只读 + 显式接管）
 
     用法:
       roslaunch balance_car_bridge bridge.launch
-      roslaunch balance_car_bridge bridge.launch port:=/dev/ttyTHS1 baud:=9600
+      roslaunch balance_car_bridge bridge.launch port:=/dev/ttyTHS1 baud:=115200   # 有线 UART
+      roslaunch balance_car_bridge bridge.launch port:=/dev/rfcomm0 baud:=9600     # 蓝牙（显式）
       roslaunch balance_car_bridge bridge.launch input_topic:=/balance_car/replay_lines
+
+    默认行为：只读。启动/串口连上/重连都不会发运动命令（只发 ? 只读查询）。
+    要控车必须显式接管：
+      rosservice call /balance_car_bridge/takeover
+      rosservice call /balance_car_bridge/release
+      rosservice call /balance_car_bridge/stop
+    或用 control_enabled:=true 在启动时显式接管。
 
     参数优先级：本文件 launch-arg 默认值 < config/bridge.yaml < 命令行 arg:=value
     （先 rosparam 载入 yaml，再用节点私有 <param> 覆盖；节点名必须是 balance_car_bridge，
       yaml 顶层键与私有参数命名空间都按这个名字对齐。）
   -->
   <arg name="port" default="/dev/ttyUSB0"/>
-  <!-- 9600 与当前固件 cfg.h 的 BT_BAUD 一致；改有线 UART/115200 时固件与这里要同步改 -->
-  <arg name="baud" default="9600"/>
+  <!-- 有线 UART：Jetson /dev/ttyTHS1 ↔ STM32 USART2，115200 8N1（本链路默认）。
+       蓝牙 JDY-23 是 9600：用蓝牙时必须显式 baud:=9600；本包不改固件蓝牙 9600。 -->
+  <arg name="baud" default="115200"/>
   <arg name="frame_id" default="base_link"/>
   <arg name="odom_frame" default="odom"/>
   <arg name="publish_rate" default="20.0"/>
@@ -23,21 +32,52 @@
   <arg name="cmd_vel_timeout" default="0.5"/>
   <arg name="cmd_vel_rate" default="10.0"/>
   <arg name="max_sp" default="8.0"/>
+  <!-- 限速单位：8 count/50ms = 14.816 mm/s（面板 ≈14.8）。auto 以车端 ? 回显 MS= 为准。 -->
+  <arg name="max_sp_source" default="auto"/>
+
+  <!-- 控制权仲裁：默认只读 -->
+  <arg name="control_enabled" default="false"/>
+  <arg name="takeover_service" default="~takeover"/>
+  <arg name="release_service" default="~release"/>
+  <arg name="stop_service" default="~stop"/>
+  <!-- 接管后无有效 cmd_vel 这么久自动释放回只读，秒 -->
+  <arg name="roi_timeout_s" default="5.0"/>
+  <!-- SP 心跳周期，秒；允许 0.10~0.20，越界钳位并告警（固件 SP 超时 500ms） -->
+  <arg name="sp_heartbeat_s" default="0.15"/>
+  <arg name="bridge_state_topic" default="/balance_car/bridge_state"/>
+
+  <!-- 参数下发通道（默认禁用；启用后也必须已接管，只允许 ? / ! 只读查询） -->
+  <arg name="raw_cmd_topic" default="/balance_car/raw_cmd"/>
+  <arg name="reply_topic" default="/balance_car/reply"/>
+  <arg name="raw_cmd_max_hz" default="10.0"/>
+  <arg name="enable_raw_cmd" default="false"/>
 
   <rosparam command="load" file="$(find balance_car_bridge)/config/bridge.yaml"/>
 
   <node name="balance_car_bridge" pkg="balance_car_bridge"
         type="balance_car_bridge_node.py" output="screen">
     <param name="port" value="$(arg port)"/>
-    <param name="baud" value="$(arg baud)"/>
+    <param name="baud" type="int" value="$(arg baud)"/>
     <param name="frame_id" value="$(arg frame_id)"/>
     <param name="odom_frame" value="$(arg odom_frame)"/>
-    <param name="publish_rate" value="$(arg publish_rate)"/>
+    <param name="publish_rate" type="double" value="$(arg publish_rate)"/>
     <param name="input_topic" value="$(arg input_topic)"/>
-    <param name="reconnect_backoff" value="$(arg reconnect_backoff)"/>
+    <param name="reconnect_backoff" type="double" value="$(arg reconnect_backoff)"/>
     <param name="cmd_vel_topic" value="$(arg cmd_vel_topic)"/>
-    <param name="cmd_vel_timeout" value="$(arg cmd_vel_timeout)"/>
-    <param name="cmd_vel_rate" value="$(arg cmd_vel_rate)"/>
-    <param name="max_sp" value="$(arg max_sp)"/>
+    <param name="cmd_vel_timeout" type="double" value="$(arg cmd_vel_timeout)"/>
+    <param name="cmd_vel_rate" type="double" value="$(arg cmd_vel_rate)"/>
+    <param name="max_sp" type="double" value="$(arg max_sp)"/>
+    <param name="max_sp_source" value="$(arg max_sp_source)"/>
+    <param name="control_enabled" type="bool" value="$(arg control_enabled)"/>
+    <param name="takeover_service" value="$(arg takeover_service)"/>
+    <param name="release_service" value="$(arg release_service)"/>
+    <param name="stop_service" value="$(arg stop_service)"/>
+    <param name="roi_timeout_s" type="double" value="$(arg roi_timeout_s)"/>
+    <param name="sp_heartbeat_s" type="double" value="$(arg sp_heartbeat_s)"/>
+    <param name="bridge_state_topic" value="$(arg bridge_state_topic)"/>
+    <param name="raw_cmd_topic" value="$(arg raw_cmd_topic)"/>
+    <param name="reply_topic" value="$(arg reply_topic)"/>
+    <param name="raw_cmd_max_hz" type="double" value="$(arg raw_cmd_max_hz)"/>
+    <param name="enable_raw_cmd" type="bool" value="$(arg enable_raw_cmd)"/>
   </node>
 </launch>

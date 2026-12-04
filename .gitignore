@@ -32,6 +32,7 @@ Thumbs.db
 
 # Per-machine device selection and offline vendor references
 device.local.bat
+software/ble-panel/twin.local.json
 docs/references/vendor/
 
 # Generated runtime recordings; reviewed historical raw data stays tracked

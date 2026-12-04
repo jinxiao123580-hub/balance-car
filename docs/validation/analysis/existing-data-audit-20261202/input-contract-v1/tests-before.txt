@@ -1,0 +1,17 @@
+test_complete_legacy_values_exact_across_100_updates (test_input_contract.InputContractTests.test_complete_legacy_values_exact_across_100_updates) ... ok
+test_current_residual_uses_prior_input_then_next_prediction_updates (test_input_contract.InputContractTests.test_current_residual_uses_prior_input_then_next_prediction_updates) ... ok
+test_waiting_current_and_producer_override (test_input_contract.InputContractTests.test_waiting_current_and_producer_override) ... ERROR
+
+======================================================================
+ERROR: test_waiting_current_and_producer_override (test_input_contract.InputContractTests.test_waiting_current_and_producer_override)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\test_input_contract.py", line 21, in test_waiting_current_and_producer_override
+    s=Shadow(artifact(),1);self.assertEqual(s.state()['prediction_contract'],CONTRACT)
+                                            ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'prediction_contract'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.181s
+
+FAILED (errors=1)

@@ -1,0 +1,154 @@
+{
+  "date": "2026-11-30",
+  "status": "flashed_verified_reset",
+  "intended_upload_env": "wsc",
+  "upload_policy": "Await explicit user 烧录; upload this verified wsc artifact with nobuild, verify and reset only.",
+  "settings": {
+    "speed_filter_tau_s": 0.05,
+    "position_kp_X": 0.08,
+    "position_return_limit_Y": 4,
+    "position_deadband_M": 2,
+    "position_error_clamp_count": 60,
+    "position_lean_limit_at_K01_deg": 0.4,
+    "fusion_changed": false,
+    "balance_gains_changed": false,
+    "angle_cap_N_changed": false,
+    "timeout_changed": false
+  },
+  "saved_parameters": {
+    "format_version": 5,
+    "legacy_version": 4,
+    "migration": "Only enabled legacy X/Y -> compiled defaults. Preserve O and all other values. No automatic SAVE. New v5 custom X/Y and disabled X preserved."
+  },
+  "validation": {
+    "response_behavior_checks": 9,
+    "saved_profile_and_flash_contract": "pass",
+    "parking_checks": 17,
+    "direction_checks": 10,
+    "distance_regressions": "pass",
+    "fusion_cases": 17,
+    "panel_defaults": "AST-verified; BLE client unchanged",
+    "vehicle_validated": false
+  },
+  "changed_firmware_files": [
+    "src/control/cascade.cpp",
+    "src/control/cascade.h",
+    "src/core/cfg.h",
+    "src/panel/param_store.h",
+    "src/panel/params.cpp"
+  ],
+  "environments": {
+    "wsc": {
+      "files": {
+        "firmware.elf": {
+          "sha256": "00245f10c61c80a51cc5020f665c0d4210f25c73e8f5cf4041f3ccb51ac731fb",
+          "bytes": 183016
+        },
+        "firmware.bin": {
+          "sha256": "f836bd0a82f3e551030be15fb70818cba765d3d7df8904596f1c9c5ffe89e20b",
+          "bytes": 96908
+        }
+      },
+      "ram_bytes": 8552,
+      "flash_bytes": 96440
+    },
+    "wsc_uart": {
+      "files": {
+        "firmware.elf": {
+          "sha256": "0c724ba1defa688d8640bf5ca22214128e4252d8630b016f189c06012ed9c1c5",
+          "bytes": 184324
+        },
+        "firmware.bin": {
+          "sha256": "7621412ad545a6d34df6d126d9e09905dc3e0d182e6a5af1d43974c7789d222d",
+          "bytes": 97496
+        }
+      },
+      "ram_bytes": 8904,
+      "flash_bytes": 97024
+    },
+    "black_f407zg": {
+      "files": {
+        "firmware.elf": {
+          "sha256": "7908b00326badae3038bdc90c0238950021fd9e20031dbe9cc51902a8f1fac33",
+          "bytes": 182480
+        },
+        "firmware.bin": {
+          "sha256": "3ae369f4980ab16124daeb59749d345203199a5633a796fdb4b0b890bdb80910",
+          "bytes": 96504
+        }
+      },
+      "ram_bytes": 8492,
+      "flash_bytes": 96036
+    }
+  },
+  "source_sha256": {
+    "src/control/attitude.cpp": "10ded217681e9346d3e36140aaedaa57c69dbb0f1480008802180ff1b8538bca",
+    "src/control/attitude.h": "ff7cfdce2f7b69f61b793d3d44298d1e27c474422aef7e79472f756241b36cf0",
+    "src/control/balance.cpp": "affab2973b367e59dbfed1f14f687f584940d553063b3145f5f6ba3da04aa5a9",
+    "src/control/balance.h": "7d68f866b21ba0112aea610b02201925b824536dc086dcbea0348816bef1390e",
+    "src/control/cascade.cpp": "9c5af4436fd66ff99b822603098501bd7ed80231f759eca1a8f25cfda5a9035a",
+    "src/control/cascade.h": "0c8731be6003fae8fa4fbbb1dc3f60dd620df5f87cf0bbd903142151647e3b79",
+    "src/control/imu.cpp": "370bcc022c3d64330333637ae8e48810e417cad0c0b092203c08e296150cc6f1",
+    "src/control/imu.h": "fcef4d376a157a371c969ea2f5bc89637ec6b869f25ea8c1a0283872bd7d8f00",
+    "src/control/motor.cpp": "8cd37ed69cbcf1a99db4571f4244370f5ee61dc17a68d5ac58d0aba688cd4aab",
+    "src/control/motor.h": "5f6614697dc1d79be73a8bb8a634f0de1a2cedb84b36c465ccb67b80fd01b124",
+    "src/control/scheme_lqr.cpp": "74655257c8e7675d574f39f2fec9e70e3b26f9f6c761cc499fc100adff88b11d",
+    "src/control/scheme_lqr.h": "8e1745d4af841af44bc511bce8e8a79561a585bcd3478775cb599c1a93b6eb4a",
+    "src/control/scheme_wsc.cpp": "4e284a6f450497894dd40f1e9a5411baad126b9b2a5bdca06aded464add16213",
+    "src/control/scheme_wsc.h": "93da6f91fe7d84be685fb67b5a4fe66d5acb3e3cef92627cff22b40ea526c29c",
+    "src/control/speed_est.cpp": "651e81d2111fd10c4e48dbe006e96d6b1a2e74da693d47fca87987a658fdcf69",
+    "src/control/speed_est.h": "78979cf075cb4fbce68bef1f83299d7b45f0afff043926dce5dc9de49d1b7a55",
+    "src/core/cfg.h": "0f649dce105e840159f7b0f4860d026bca901e1d161bdc95d9164b49abd481e2",
+    "src/core/state.h": "ea1a4e35c94e6009a7f73a98233de39144541d8d9ae403398e34d26857397e96",
+    "src/core/util.h": "d74d2283bb1597cbe60ab609b403a15db36f78ebd6f14918d1d3b2a9a1c43b94",
+    "src/main.cpp": "99e122053fc1d09f18a424074ea8e10cb76341ae04a015f54b64ed55f514f03c",
+    "src/panel/cmd.cpp": "f02aaf00ab079d47909346f730ab0ff042f093033df1a60cfeca416a75486893",
+    "src/panel/cmd.h": "2a2bfaf82913d52d41c5b7cc7a63a022db5fb6e76711a6f1fcbdda9e449aabbf",
+    "src/panel/diag.cpp": "2936d467d25a35eedcc2cf851c4eeede391a436f1006c4bb97d0fdcbac583c45",
+    "src/panel/diag.h": "689a167bf5277ed95abd6fe901f545b1d4ab9f17b84a05c83533c7332fb89a90",
+    "src/panel/jetson_frame.h": "d7595c591c49e45788a745f858aa04666b0b15d2a80505353811ae4114daf391",
+    "src/panel/jetson_link.cpp": "732cad21b57d19d78baff60a7f41c06e0011249a26e28b0ee9055588b23fb51c",
+    "src/panel/jetson_link.h": "c9cf74828e91c5e07ddeaeb5e65a01b994e0589fe6d21fc6c0d120a28636861d",
+    "src/panel/param_flash_f4.h": "61a2f25cd8cf352e30c04a4cffc273f75cb1e36e4fd5ef8b3372177bf8efe3a2",
+    "src/panel/param_store.h": "cceda09691da2b3b9facfa5f1bea577e8bb0e293d324fc2704733c17fa4850e6",
+    "src/panel/params.cpp": "90b53964e544aea19f53d2a06ae95364f9f3cfaa44803114387ac35a5c255298",
+    "src/panel/params.h": "58724f0b03849af0024e63f3ce1c3401f533d7fd106a94b9cd28228952b21098",
+    "src/panel/telemetry.cpp": "7d5cb51a4fdbcc698383969ae37ecfd15a39e036687a07c00ff597144202dd8b",
+    "src/panel/telemetry.h": "c7f7e7b11ee507510688909ea9c406e68c65b9bea7f07fa2ac92644dd7c17498",
+    "src/remote/manual_pitch.cpp": "a6c2b33a8d659d87e08415dfc9a205be3eefc3fb8746eacab8973891924df88c",
+    "src/remote/manual_pitch.h": "b4e189538a01fef87a03aad2ea6d7728e26aefe6dd12c901254474d263fff4ec",
+    "src/remote/manual_turn.cpp": "cf2873ac3152ce18e11c8bf994ec45dc467ed47b065ec34a875295b72017b293",
+    "src/remote/manual_turn.h": "c3573172b3ca76c49da91130a6c43780dd858f4e2096fa76989d0b77da3a7429",
+    "src/remote/motion_drive.cpp": "4a24f1a027d5d4ffe06e443a98d7405e9ede755bbc8559b2dc474ff0f81ef0dc",
+    "src/remote/motion_drive.h": "1bf1f275c3f9c438803da1049ff9eb1252d27cbb2d9b5b2c4b5029a9f075d277",
+    "src/remote/position_jog.cpp": "3b39cf62e2e8b028817ebe9aab84953f569bb917ddce0bc7d138ac6da1245863",
+    "src/remote/position_jog.h": "4a73e3fa08f43b4697fecdf25e7d0e3749a5149753978e0d2893c4a917e1f60d",
+    "src/remote/remote_control.cpp": "ff62be9b9dd6d210e02f274b51c79855fe0492bd4528dbfff2f49138b02d221c",
+    "src/remote/remote_control.h": "9f588377ade7c639d1a31c1c26277138c373bb64ab765472a021e4f9f73a63f0",
+    "lib/Fusion/library.json": "160befbfdbf78348045dce182b67bd8b9569d1defc8a1d49c0d200106947d2c7",
+    "lib/Fusion/LICENSE.md": "deea99a9e5920dc1cb5bfd7730fba6ca3fdab691bde7760aa1642e65c650ccca",
+    "lib/Fusion/README.md": "f7bcbc6cb2e9c5bc65b2e892904954dcbc972d429a83d25979e5c2bf8ef1f536",
+    "lib/Fusion/src/FusionAhrs.c": "439a5a27deaa373ffd64cadf31a72da9a355440f9a4acb95b4079f281e9fdc39",
+    "lib/Fusion/src/FusionAhrs.h": "fd726d91ece9a5a0074151e5b777aa9578fe3f365a03b94be7d62e4084d23200",
+    "lib/Fusion/src/FusionConfig.h": "1042ea5f363551d774a339e53c7cc4ce4cb1a5b90eb8fdda19d5ac2e8009ccd6",
+    "lib/Fusion/src/FusionConvention.h": "c20c3892c38651256d09908b33eb47cfa48593991f6b18e83edc6cb659ce99af",
+    "lib/Fusion/src/FusionInline.h": "4911c37b8876066054345307f91e6ad015c3b261b036fab619dcd090b45b7dd1",
+    "lib/Fusion/src/FusionMath.h": "c7f8a14111418ccc2e8c81ab7718baa7c2b3a6f87756954a2922579405d056a0",
+    "lib/Fusion/upstream.json": "2e89aa4ff6efc7a8caf394bd0580a3ac9c1570bdf2ec3c38ae0d20a0b8d55cd8",
+    "lib/README": "9e753e4bef2bb4c7a3784561f50d0c42ceb7bd0c65f183e73209e86ec9892192",
+    "platformio.ini": "ee693401201c235c3dbf0f80f44e225849542d883667830927a4528631c1fbfc"
+  },
+  "panel_sha256": "06145848bfa929b0192da1f3ece59e4edd3293c9984c7f6d1130d3aa300412f9",
+  "flash_receipt": {
+    "time": "2026-11-30T10:39:47.9376839+08:00",
+    "environment": "wsc",
+    "elf_sha256": "00245f10c61c80a51cc5020f665c0d4210f25c73e8f5cf4041f3ccb51ac731fb",
+    "programming": "finished",
+    "verification": "Verified OK",
+    "reset": "Resetting Target",
+    "rebuilt": false,
+    "ble_connected": false,
+    "motion_tests": false,
+    "log": "upload-wsc.log"
+  }
+}

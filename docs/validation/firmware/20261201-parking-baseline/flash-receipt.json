@@ -1,0 +1,12 @@
+{
+  "time": "2026-12-01T14:31:11.6642072+08:00",
+  "environment": "wsc",
+  "elf_sha256": "5542bc2932795d1d4873092c374c51c8b6c41ce95c6dd9884d4d28cd787ce91c",
+  "programming": "finished",
+  "verification": "Verified OK",
+  "reset": "Resetting Target",
+  "rebuilt": false,
+  "ble_connected": false,
+  "motion_tests": false,
+  "log": "upload-wsc.log"
+}

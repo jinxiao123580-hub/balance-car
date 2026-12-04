@@ -1,0 +1,10 @@
+{
+  "status": "upload_failed_before_programming",
+  "firmware": "20261202D",
+  "time": "2026-12-02T14:26:36+08:00",
+  "elf_sha256": "dd1f17be880bb57c283bc6b151103acd8bcda839b45a9901edc2a16ac9c1dbd3",
+  "log": "docs/validation/firmware/20261202-symmetric-lean/flash-stlink-attempt1.log",
+  "reason": "OpenOCD open failed / init failed; no programming started",
+  "rebuilt": false,
+  "motion_tested": false
+}

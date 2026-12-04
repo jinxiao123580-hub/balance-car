@@ -23,7 +23,7 @@ int32_t lastEncoder2Count = 0;
 //   读：tick100/位置保持/点动/遥测/命令守卫 ｜ 500ms 更新一次。
 bool encoder1Trusted = true;
 // encoder2Trusted：编码器2 信任标志 ｜ bool ｜ 写：tick100 ｜ 读：同上 ｜ 500ms 更新。
-bool encoder2Trusted = true;
+bool encoder2Trusted = false;
 // encoder1MotionTicks/2：窗内该路“有脉冲”的拍数 ｜ 单位 拍（0~50）｜ 写/读：tick100 滑窗 ｜ 100Hz 累加、窗满清零。
 uint16_t encoder1MotionTicks = 0;
 // encoder2MotionTicks：窗内编码器2 有脉冲拍数 ｜ 单位 拍 ｜ 写/读：tick100 ｜ 100Hz。
@@ -32,7 +32,7 @@ uint16_t encoder2MotionTicks = 0;
 uint16_t encoderTrustWindowTicks = 0;
 // rawSpeedEncoderMode：当前速度来源 ｜ 0=双路平均 1=仅enc1 2=仅enc2（两路都不可信时代码仍落到 -enc2）｜
 //   写：tick100 ｜ 读：位置保持/点动/遥测第40列/命令守卫 ｜ 100Hz。
-int rawSpeedEncoderMode = 0;  // 0=双路平均 1=仅enc1 2=仅enc2（遥测第40项）
+int rawSpeedEncoderMode = 1;  // 0=双路平均 1=仅enc1 2=仅enc2（遥测第40项）
 
 // 编码器直接测得的车辆速度，单位：count / 50ms
 // rawVehicleSpeed：编码器直接测得车速（未融合）｜ 单位 count/50ms ｜ 符号约定：向前=正
@@ -126,6 +126,11 @@ namespace control {
 // 边界：trust 由 attitude 按加速度模长误差分档（1.0/0.45/0.12）；P 无上限截断（靠 100Hz 修正拉回）。
 //   2026-11-23 Phase A（L5）：撤掉"低速用位置差分关闭 IMU 积分"的硬门控，恢复 attitude 的 3 档 trust。
 void predictVehicleSpeedKalman() {
+#if CONTROL_SCHEME == 3
+  // PID_STEP uses encoder1's single LPF only. Hold its last 100Hz sample;
+  // IMU acceleration and wheel-control output must not change speed feedback.
+  return;
+#else
   // --------------------------------------------------------
   // 1. IMU只负责“短期趋势预测”
   //
@@ -159,6 +164,7 @@ void predictVehicleSpeedKalman() {
   speedKalmanQ = SPEED_KALMAN_Q_BASE + SPEED_KALMAN_Q_MOTOR_GAIN * fabsf(balanceOutput);
   speedKalmanP += speedKalmanQ * CONTROL_DT;
 
+#endif
 }
 // correctVehicleSpeedKalman：100Hz 测量步（编码器速度修正）。参数 encoderMeasurement 单位 count/50ms。
 // 1) R=0.20（|meas|<2，低速量化明显）或 0.08（正常）；
@@ -166,6 +172,9 @@ void predictVehicleSpeedKalman() {
 // 3) P=(1-K)·P，下限 0.02（防 P 过小导致后续修正迟钝）。
 // 调用：tick100 末尾（100Hz）｜ 边界：输入来自编码器链路（有限值）；R 越大越不信编码器。
 void correctVehicleSpeedKalman(float encoderMeasurement) {
+#if CONTROL_SCHEME == 3
+  vehicleSpeed = encoderMeasurement; // encoder1 is already filtered once in tick100
+#else
   // --------------------------------------------------------
   // 编码器作为“速度绝对值主测量”
   //
@@ -187,6 +196,7 @@ void correctVehicleSpeedKalman(float encoderMeasurement) {
     speedKalmanP = 0.02f;
   }
 
+#endif
 }
 
 // ============================================================
@@ -216,48 +226,13 @@ void tick100() {
   lastEncoder2Count = count2;
   encoderSpeed1 = (1.0f - ENCODER_SPEED_LPF_ALPHA) * encoderSpeed1 + ENCODER_SPEED_LPF_ALPHA * ((float) delta1 * 5.0f);
   encoderSpeed2 = (1.0f - ENCODER_SPEED_LPF_ALPHA) * encoderSpeed2 + ENCODER_SPEED_LPF_ALPHA * ((float) delta2 * 5.0f);
-  // --------------------------------------------------------
-  // 1b. 编码器信任门
-  //
-  // 整段剔除不可信的一路，而不是把下面的 -0.5f 硬改成 -1.0f。
-  // 后者等价于“永远假设 enc2 = 0”，会在这路恢复正常时把车速
-  // 读成真实值的 2 倍，比原来的固定偏低更危险。
-  // --------------------------------------------------------
-  if (delta1 >= ENCODER_TRUST_MIN_COUNTS || delta1 <= - ENCODER_TRUST_MIN_COUNTS) encoder1MotionTicks++;
-  if (delta2 >= ENCODER_TRUST_MIN_COUNTS || delta2 <= - ENCODER_TRUST_MIN_COUNTS) encoder2MotionTicks++;
-  encoderTrustWindowTicks++;
-  if (encoderTrustWindowTicks >= ENCODER_TRUST_WINDOW_TICKS) {
-    const bool encoder1Active = (encoder1MotionTicks >= ENCODER_TRUST_ACTIVE_TICKS);
-    const bool encoder2Active = (encoder2MotionTicks >= ENCODER_TRUST_ACTIVE_TICKS);
-    // 车本身静止时两路都不活跃，不能据此改判，保持上一次结论。
-    if (encoder1Active || encoder2Active) {
-      encoder1Trusted = encoder1Active;
-      encoder2Trusted = encoder2Active;
-    }
-    encoder1MotionTicks = 0;
-    encoder2MotionTicks = 0;
-    encoderTrustWindowTicks = 0;
-}
-rawSpeedEncoderMode = (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: 2);
-// --------------------------------------------------------
-// 2. 编码器车辆速度
-//
-// 当前沿用此前实测约定：
-// 向前 = 正
-// 向后 = 负
-// --------------------------------------------------------
-  // 符号：向前=正（取负号）；双路可信取平均，单路可信只取该路；单位 count/50ms。
-if (encoder1Trusted && encoder2Trusted) rawVehicleSpeed = - 0.5f * (encoderSpeed1 + encoderSpeed2);
-else if (encoder1Trusted) rawVehicleSpeed = - encoderSpeed1;
-else rawVehicleSpeed = - encoderSpeed2;
-// --------------------------------------------------------
-// 3. 用编码器修正速度Kalman
-//
-// 此时vehicleSpeed已经由：
-// 400Hz IMU预测 + 20Hz编码器修正
-// 得到融合速度。
-// --------------------------------------------------------
-correctVehicleSpeedKalman(rawVehicleSpeed);
+  // Fixed feedback selection requested by the user. Encoder 2 is still sampled
+  // for diagnostics, but cannot change velocity, trust flags or source mode.
+  encoder1Trusted = true;
+  encoder2Trusted = false;
+  rawSpeedEncoderMode = 1;
+  rawVehicleSpeed = -encoderSpeed1;
+  correctVehicleSpeedKalman(rawVehicleSpeed); // PID_STEP: pass through, no second filter
 // --------------------------------------------------------
 // 4. 位置差分速度（诊断/对照用）+ 不一致事件计数（Phase A/L5）
 // --------------------------------------------------------
@@ -309,6 +284,14 @@ if (++posDiffDivider >= POS_DIFF_TICKS) {
 //   （下一窗重新取基准，不会把复位瞬间的位移当速度）。
 // 调用：control::clearOutputDiagnostics()（故障/倒地/掉拍三条保护路径共用）｜ 事件触发。
 void resetSpeedEstimator() {
+#if CONTROL_SCHEME == 3
+  encoderSpeed1 = encoderSpeed2 = 0;
+  rawVehicleSpeed = vehicleSpeed = vehicleSpeedFiltered = 0;
+  noInterrupts();
+  lastEncoder1Count = encoder1Count;
+  lastEncoder2Count = encoder2Count;
+  interrupts();
+#endif
   posDiffSpeed = 0.0f;
   posDiffRef = 0.0f;
   posDiffDivider = 0;

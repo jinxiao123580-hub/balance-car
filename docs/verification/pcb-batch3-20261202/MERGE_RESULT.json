@@ -1,0 +1,85 @@
+{
+  "at": "2026-12-02T20:53:42.374693+08:00",
+  "status": "MERGED_SOURCE_TESTED_NOT_FLASHED",
+  "files": [
+    "platformio.ini",
+    "src/control/driver_enable.cpp",
+    "src/control/driver_enable.h",
+    "src/control/driver_logic.h",
+    "src/control/encoder_watch.h",
+    "src/control/motor.cpp",
+    "src/control/motor.h",
+    "src/control/power_cal_logic.h",
+    "src/control/power_convert.h",
+    "src/control/power_gate.h",
+    "src/control/power_sense.cpp",
+    "src/control/power_sense.h",
+    "src/core/cfg.h",
+    "src/main.cpp",
+    "src/panel/cmd.cpp",
+    "src/panel/cmd.h",
+    "src/panel/param_flash_f4.h",
+    "test/batch3_host/batch3_logic_test.cpp",
+    "test/check_batch3_fault_order.py",
+    "test/run_batch3_host_tests.py"
+  ],
+  "backup": "D:\\AI项目总库\\02_机器人与机械工程\\PlatformIO项目\\pinghengche\\balance-car-showcase\\docs\\verification\\pcb-batch3-20261202\\before_merge",
+  "default_env_unchanged": "pid_step",
+  "default_binary_identical_to_current_baseline": {
+    "baseline_sha256": "32741a76deaf8198f3ff5c187cb8f735bc54d3897ea2f3296d6138ed66b4b209",
+    "candidate_sha256": "32741a76deaf8198f3ff5c187cb8f735bc54d3897ea2f3296d6138ed66b4b209",
+    "identical": true
+  },
+  "artifacts": {
+    "batch3": {
+      "firmware.bin": {
+        "sha256": "797641d6c6e5872c07c934b7793f1415e58e219a9bbd1ce64ec651104a53a5c7",
+        "bytes": 99092
+      },
+      "firmware.elf": {
+        "sha256": "35d06e7b7b686b38fb154fea07e93f9c09b59d15f7dbc92b2f17523ff6c500bd",
+        "bytes": 186304
+      },
+      "firmware.map": {
+        "sha256": "f65f89a47e2a0f507f0caffdd95df213935d68d1d34bd5a316349edbc4c57a0e",
+        "bytes": 921822
+      }
+    },
+    "pid_step": {
+      "firmware.bin": {
+        "sha256": "32741a76deaf8198f3ff5c187cb8f735bc54d3897ea2f3296d6138ed66b4b209",
+        "bytes": 90840
+      },
+      "firmware.elf": {
+        "sha256": "61285fe480a01193c96f10c511fe8fce8ab27b65e863fbea954f3f58c271c2da",
+        "bytes": 172324
+      },
+      "firmware.map": {
+        "sha256": "21b526302e7e43a80c9a0373e3ec215e4695c8789f0f9e0655a527c46f9547c2",
+        "bytes": 902537
+      }
+    }
+  },
+  "verification": {
+    "batch3_logic_assertions_passed": 69,
+    "fault_order_checks_passed": 8,
+    "direct_PID_regressions": "PASS",
+    "parameter_current_API": "PASS: erase deferral, append, rollover, CRC fallback",
+    "legacy_parameter_test_runner": "OUTDATED before this change: header moved, API changed; original script retained",
+    "build_envs": [
+      "batch3",
+      "pid_step"
+    ],
+    "batch3_flash_bytes": 98620,
+    "batch3_ram_bytes": 8888,
+    "image_end": "0x08018314",
+    "calibration_sector_start": "0x08020000",
+    "hardware_tests": "NOT RUN"
+  },
+  "hardware_release_status": "BLOCKED: Kelvin pickoff wrong on current PCB; see DSH project codex-review/batch3_3_independent_review_20261202.json",
+  "notices": [
+    "No commit, upload, flash or motor movement.",
+    "All source hashes were rechecked before merge; current user modifications preserved.",
+    "Batch3 is opt-in; current default firmware binary is unchanged."
+  ]
+}

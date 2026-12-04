@@ -1,0 +1,357 @@
+--- before/software\ble-panel\ble_tune_panel.py
++++ software\ble-panel\ble_tune_panel.py
+@@ -109,28 +109,28 @@
+ ]
+ 
+ # 参数定义: (命令字母, 变量名, 默认值, 最小, 最大, 小数位, 单位, 中文显示名)
+-# 默认值 = scheme 0 安全基线（2026-11-23 极性修正后 K=+0.10）；连接后的车端回显只显示在右侧，
++# 默认值 = 2026-12-01 回位试调基线（WSC混合）；连接后的车端回显只显示在右侧，
+ # 不覆盖这些待下发输入值。要 1:1 复刻 WSC 参考工程请点“WSC 参考基线”预设（P=910 D=0 K=0.10 I=0.01 L=1750）。
+ # hybrid 生效项见下方 PARAM_GROUPS；P/D 进 WSC 角度环，其余（K/I/N/X/Y/M/J/E/W/F/G）由 cascade 解释。
+ PARAMS = [
+-    ("P", "balanceKp", 1000.0, -10000.0, 10000.0, 0, "Hz/° (÷2.6→PWM)", "角度环Kp · Kp_pwm=P/2.6"),
+-    ("D", "balanceKd", 100.0, -10000.0, 10000.0, 1, "Hz·s/° (÷2.6→PWM)", "角度环Kd阻尼（已带15ms低通） · Kd_pwm=D/2.6"),
+-    ("O", "balanceAngleOffset", 2.99, -10000.0, 10000.0, 2, "° (参考ZHONGZHI)", "平衡点O（唯一基准·上电回闪存）"),
++    ("P", "balanceKp", 600.0, -10000.0, 10000.0, 0, "Hz/° (÷2.6→PWM)", "角度环Kp · Kp_pwm=P/2.6"),
++    ("D", "balanceKd", 2.0, -10000.0, 10000.0, 1, "Hz·s/° (÷2.6→PWM)", "角度环Kd阻尼（已带15ms低通） · Kd_pwm=D/2.6"),
++    ("O", "balanceAngleOffset", 2.0, -10000.0, 10000.0, 2, "° (参考ZHONGZHI)", "平衡点O（唯一基准·上电回闪存）"),
+     ("Z", "deadband", 0.0, -10000.0, 10000.0, 2, "°", "角度死区(°内不动) · scheme0"),
+-    ("L", "limitHz", 1750.0, -10000.0, 10000.0, 0, "Hz (最终限幅·直接)", "最终STEP频率限幅"),
++    ("L", "limitHz", 9999.0, -10000.0, 10000.0, 0, "Hz (最终限幅·直接)", "最终STEP频率限幅"),
+     ("S", "maxAccelIncrement", 100.0, -10000.0, 10000.0, 0, "Hz/10ms", "常规STEP频率增量限幅 · scheme0"),
+     ("B", "highSpeedAccelStartHz", 1000.0, -10000.0, 10000.0, 0, "Hz", "高速继续加速保护起点 · scheme0"),
+     ("H", "highSpeedAccelLimitHz", 40.0, -10000.0, 10000.0, 0, "Hz/10ms", "高速继续加速增量上限 · scheme0"),
+     ("R", "balanceAccelScale", 0.1, -10000.0, 10000.0, 4, "", "直立PD→频率增量比例 · scheme0"),
+     ("K", "speedKp", 0.10, -10000.0, 10000.0, 2, "deg/(count/50ms)", "速度环Kp（cascade·编码器）"),
+     ("I", "speedKi", 0.0, -10000.0, 10000.0, 2, "", "速度环Ki（cascade·编码器）"),
+-    ("N", "MAX_SPEED_ANGLE", 0.8, -10000.0, 10000.0, 1, "°", "倾角偏置限幅 MAX_SPEED_ANGLE"),
++    ("N", "MAX_SPEED_ANGLE", 3.0, -10000.0, 10000.0, 1, "°", "倾角偏置限幅 MAX_SPEED_ANGLE"),
+     ("W", "SPEED_INTEGRAL_LIMIT", 50.0, -10000.0, 10000.0, 1, "", "速度积分限幅（cascade）"),
+     ("J", "speedErrorDeadband", 0.5, -10000.0, 10000.0, 2, "count/50ms", "速度误差死区（P / 积分）"),
+     ("E", "speedKd", 0.0, -10000.0, 10000.0, 3, "", "速度环微分阻尼（cascade）"),
+-    ("X", "positionKp", 0.08, -10000.0, 10000.0, 3, "", "位置环Kp（本版默认0.08；0=关位置环）"),
+-    ("Y", "maxPositionReturnSpeed", 4.0, -10000.0, 10000.0, 2, "count/50ms", "位置修正速度限幅"),
+-    ("M", "positionDeadband", 2.0, -10000.0, 10000.0, 1, "count", "位置死区"),
++    ("X", "positionKp", 0.1, -10000.0, 10000.0, 3, "", "位置环Kp（本版默认0.1；0=关位置环）"),
++    ("Y", "maxPositionReturnSpeed", 5.0, -10000.0, 10000.0, 2, "count/50ms", "位置修正速度限幅"),
++    ("M", "positionDeadband", 0.1, -10000.0, 10000.0, 1, "count", "位置死区"),
+     ("F", "OUTER_FULL_ANGLE", 5.0, -10000.0, 10000.0, 1, "°", "外环全权限角（cascade）"),
+     ("G", "OUTER_DISABLE_ANGLE", 10.0, -10000.0, 10000.0, 1, "°", "外环退出角（cascade）"),
+     ("T", "turnKp", 0.0, -10000.0, 10000.0, 1, "", "转向P · scheme0"),
+@@ -161,7 +161,7 @@
+ )
+ # 预设按钮：按钮名 -> ((命令字母, 数值), ...)。点一下只发已有文本命令，末尾自动 ? 回读。
+ PRESETS = (
+-    ("位置响应 J0.5 / X0.08 / Y4", (("J", 0.5), ("X", 0.08), ("Y", 4.0))),
++    ("位置响应 X0.1 / Y5 / M0.1", (("J", 0.5), ("X", 0.1), ("Y", 5.0), ("M", 0.1))),
+     ("WSC 参考基线", (("P", 910.0), ("D", 0.0), ("K", 0.10), ("I", 0.01), ("L", 1750.0))),
+     ("WSC 加阻尼", (("P", 910.0), ("D", 100.0), ("K", 0.10), ("I", 0.0), ("L", 1750.0))),
+     ("WSC 保守起步", (("P", 700.0), ("D", 100.0), ("K", 0.10), ("I", 0.0), ("L", 1200.0))),
+--- before/software\firmware\platformio.ini
++++ software\firmware\platformio.ini
+@@ -1,5 +1,5 @@
+ [platformio]
+-default_envs = black_f407zg
++default_envs = wsc
+ ; 工程位于中文路径（D:\AI项目总库\...），arm-none-eabi-ld 无法创建含 CJK 的
+ ; firmware.map，链接会报 “cannot open map file”。把构建目录放到纯 ASCII 路径即可，
+ ; 源码路径不需要改。构建产物：%USERPROFILE%\.platformio\build\pinghengche\
+@@ -19,7 +19,7 @@
+ 
+ ; ============================================================
+ ; scheme 1（Wangshucai 串级迁移）专用构建环境：继承默认 env，仅追加 -DCONTROL_SCHEME=1。
+-; 日常烧录仍用默认 env（不传 flag ⇒ core/cfg.h 的 #ifndef 兜底为 0，现有 cascade 行为不变）。
++; 日常默认 env 已指定为 wsc；black_f407zg 留作旧方案显式构建对照。
+ ; 用法：pio run -d software/firmware -e wsc -t upload
+ ; 注意：PlatformIO 的子 env 不继承父 env 的 build_flags（这里是整段替换）。默认 env 目前没有
+ ;   build_flags；若以后给它加了，这里要改成 "${env:black_f407zg.build_flags} -DCONTROL_SCHEME=1 ..."。
+--- before/software\firmware\src\control\balance.cpp
++++ software\firmware\src\control\balance.cpp
+@@ -23,7 +23,7 @@
+ //   死区判定在 updateBalance 里用 |targetBalanceAngle - pitch|，与本基准无关。
+ #if CONTROL_SCHEME == 1
+ // scheme 1（WSC 混合）：2026-11-26 用户面板实测标定值，固化进代码（用户要求）
+-float balanceAngleOffset = 0.00f;  // 用户面板参数 O：上电默认平衡目标角。
++float balanceAngleOffset = 2.00f;  // 2026-12-01：采用用户最近记录的O=2作为本次默认。
+ #else
+ float balanceAngleOffset = 2.99f;  // 用户面板参数 O：上电默认平衡目标角。
+ #endif
+@@ -57,7 +57,7 @@
+ // BALANCE_OUTPUT_LIMIT_HZ：直立最终输出绝对限幅 ｜ 单位 Hz ｜ 默认 1750（≈109mm/s；1Hz=0.0625mm/s）｜
+ //   写：panel L/LOAD/DEF ｜ 读：updateBalance 积分后钳位、remote 转向上限计算 ｜ 400Hz。
+ //   （注：旧描述里的 12000 是历史值，以当前常量 1750 为准；限幅对象是“积分后的 STEP 频率”，不是每拍增量。）
+-float BALANCE_OUTPUT_LIMIT_HZ = 1750.0f;
++float BALANCE_OUTPUT_LIMIT_HZ = 9999.0f;  // 当前试调基线L=9999，沿用最近记录；上方1750为历史默认。
+ // 8/21 输出斜坡限速：每控制周期(2.5ms) finalBalanceOutput 最多变化这么多Hz。
+ // 修复"运行中突然卡死"(失步)：2000/4000限幅站不住(砍恢复力)，30000等效无限幅能站但
+ // 大角度瞬间0→25kHz失步卡死。斜坡+12000限幅：保留恢复力且电机加速跟得上。
+--- before/software\firmware\src\control\cascade.cpp
++++ software\firmware\src\control\cascade.cpp
+@@ -49,7 +49,7 @@
+ //   N=2.0 时速度误差一大外环就反向拽 2° 翻车；0.8 起步 0.96° 截到 0.8°（仍破粘）、反向最大 0.8° 拽不翻。
+ //   写：panel N/LOAD/DEF ｜ 读：outerLoop 钳位、面板回显 ｜ 100Hz。
+ //   饱和点：|speedAngleUnclamped|>=N 即饱和；|K|=0.10 时对应 |speedError|>=N/|K|=8 count/50ms（≈14.8mm/s）。
+-float MAX_SPEED_ANGLE = 0.8f;  // Phase A 回保守基线（0.8° 是旧结构的稳定边界）。
++float MAX_SPEED_ANGLE = 3.0f;  // 2026-12-01：沿用用户最近CSV的有效值，保持既有速度反馈量程。
+ // SPEED_INTEGRAL_LIMIT（W）：速度积分累积上限 ｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
+ //   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选钳位 ｜ 100Hz。
+ float SPEED_INTEGRAL_LIMIT = 50.0f;  // 速度PI积分累积上限（误差×秒，非deg）
+@@ -184,17 +184,17 @@
+ // 这一路直接读取编码器累计位置，400Hz更新，不等待50ms速度窗口。
+ // ------------------------------------------------------------
+ // 标准串级位置外环：位置误差先生成一个受限目标速度，不直接抢占STEP输出。
+-// positionKp（X）：位置 P 外环增益 / 运动控制 v2 总开关 ｜ 单位 (count/50ms)/count ｜ 默认 0.08。
++// positionKp（X）：位置 P 外环增益 / 运动控制 v2 总开关 ｜ 单位 (count/50ms)/count ｜ 默认 0.10。
+ //   写：panel X/LOAD/DEF ｜ 读：control::outerLoop(v2 位置环)/remote 运动计划 ｜ 100Hz。
+ //   （注：上方“位置快速拉回…400Hz 直接读取编码器…立即给反向 STEP 修正”与当前实现不符：
+ //    现在位置环在 remote/position_jog.cpp，只生成受限目标速度、不直接抢占 STEP；cascade 只保存参数与诊断量。）
+-float positionKp = 0.08f;  // X：与 Y=4 联合提高纠偏能力；置 0 仍可关闭。
+-// MAX_POSITION_RETURN_SPEED（Y）：位置环修正量(trim)限幅 ｜ 单位 count/50ms ｜ 默认 4.0（≈7.4mm/s）｜
++float positionKp = 0.10f;  // 当前回位基线；X=0 仍可关闭位置环。
++// MAX_POSITION_RETURN_SPEED（Y）：位置环修正量(trim)限幅 ｜ 单位 count/50ms ｜ 默认 5.0（≈9.3mm/s）｜
+ //   写：panel Y/LOAD/DEF ｜ 读：control::outerLoop(v2 trim)/remote 运动计划 ｜ 100Hz。
+-float MAX_POSITION_RETURN_SPEED = 4.0f;  // K=0.1 时位置纠偏独立贡献最多 0.4°；总角度仍受 N 限幅。
+-// POSITION_DEADBAND_COUNT（M）：位置死区 ｜ 单位 平均编码器 count ｜ 默认 2（v2，≈0.19mm）｜
++float MAX_POSITION_RETURN_SPEED = 5.0f;  // K=0.1 时位置纠偏单独贡献最多 0.5°；合成角仍受N限幅。
++// POSITION_DEADBAND_COUNT（M）：位置死区 ｜ 单位 平均编码器 count ｜ 默认 0.1（≈0.009mm）｜
+ //   写：panel M/LOAD/DEF ｜ 读：control::outerLoop(v2 位置环)/remote 运动计划 ｜ 100Hz。
+-float POSITION_DEADBAND_COUNT = 2.0f;  // v2：位置死区 2 count（≈0.19mm），旧 12 会让起步迟钝。
++float POSITION_DEADBAND_COUNT = 0.1f;  // 沿用最近CSV的M=0.1，单位count。
+ // 位置串级外环诊断量
+ // positionError：位置误差 = targetVehiclePosition - vehiclePosition ｜ 单位 count ｜
+ //   写：remote 点动/位置保持、故障清零 ｜ 读：位置 P 外环、遥测第23列 ｜ 400Hz 更新/100Hz 使用。
+@@ -315,7 +315,7 @@
+     if (posErr > POSITION_DEADBAND_COUNT) posErr -= POSITION_DEADBAND_COUNT;
+     else if (posErr < - POSITION_DEADBAND_COUNT) posErr += POSITION_DEADBAND_COUNT;
+     else posErr = 0.0f;
+-    // ③ 位置环只修残差：X=.08、M=2、误差截幅60时，trim受Y=4限制；K=.1对应最多0.4°。
++    // ③ 位置环只修残差：X=.1、M=.1、误差截幅60时，trim受Y=5限制；K=.1对应最多0.5°。
+     float trim = clampf(-positionKp * posErr, - MAX_POSITION_RETURN_SPEED, MAX_POSITION_RETURN_SPEED);
+     // ④ 速度前馈：指令速度本身直接作为目标速度（不经过 Y），位置环只补摩擦/滞后残差。
+     //    稳态 posErr→0（前馈已给足），这就是 lgitrt(velocity_error = v - (requested+pos_correction))
+--- before/software\firmware\src\panel\param_store.h
++++ software\firmware\src\panel\param_store.h
+@@ -46,9 +46,10 @@
+ constexpr uint8_t  PARAM_COUNT    = 22;   // 与面板 22 项、PAR 回显顺序一致
+     // 记录格式版本：改参数顺序/语义必须 +1，否则旧记录会被当成有效值套到新语义上。
+     // 2026-11-12 从 2 升到 3，作废旧记录以让新默认值（O=4.0 那一版）生效。
+-constexpr uint16_t FORMAT_VERSION = 5;    // 改参数顺序/语义必须 +1（2026-11-12：+1 以作废旧记录，让 O=4.0 默认值生效；2026-11-26：+1 以作废旧记录，让 scheme 1 标定默认值 P600/D2/O0 生效）
+-    // Same 22-slot layout: accept v4, migrate only X/Y in panel/params.cpp.
+-constexpr uint16_t LEGACY_FORMAT_VERSION = 4;
++constexpr uint16_t FORMAT_VERSION = 6;    // 2026-12-01完整回位试调基线；后续SAVE按v6保存自定义值。
++    // Same 22-slot layout; v4/v5 import the user-requested full v6 baseline.
++constexpr uint16_t LEGACY_FORMAT_VERSION = 5;
++constexpr uint16_t OLDER_FORMAT_VERSION = 4;
+     // 记录魔数 "PCH3"（小端字节序列 'P','C','H','3'），用于快速排除空白/垃圾扇区。
+ constexpr uint32_t RECORD_MAGIC   = 0x50434833u;  // "PCH3"
+     // 擦除态字（NOR flash 擦后全 1）。扫描时"首字 == 该值"即视为空槽，后面不再看。
+@@ -280,7 +281,8 @@
+         if (w[0] != RECORD_MAGIC) return false;
+         // version(低 16 位) | count(高 16 位)
+         const uint16_t version = static_cast<uint16_t>(w[1] & 0xFFFFu);
+-        if (version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION) return false;
++        if (version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION &&
++            version != OLDER_FORMAT_VERSION) return false;
+         if (static_cast<uint16_t>(w[1] >> 16) != PARAM_COUNT) return false;
+         // 有限性检查：自平衡车吃到 NaN/Inf 参数会直接失控，宁可回默认值
+         const float* v = reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(w) + 12);
+--- before/software\firmware\src\panel\params.cpp
++++ software\firmware\src\panel\params.cpp
+@@ -79,11 +79,11 @@
+   { 'J', & SPEED_ERROR_DEADBAND },
+ // 15 E  速度误差微分增益，单位 deg per (count/50ms)/s（默认 0）
+   { 'E', & speedKd },
+-// 16 X  位置环 P，单位 (count/50ms)/count（默认 0.08；置 0 = 关位置环）
++// 16 X  位置环 P，单位 (count/50ms)/count（默认 0.10；置 0 = 关位置环）
+   { 'X', & positionKp },
+-// 17 Y  位置环目标速度限幅，单位 count/50ms（默认 4 = 7.4 mm/s）
++// 17 Y  位置环目标速度限幅，单位 count/50ms（默认 5 = 9.3 mm/s）
+   { 'Y', & MAX_POSITION_RETURN_SPEED },
+-// 18 M  位置死区，单位 编码器 count（默认 12 ≈ 1.11 mm；先扣死区再乘 X）
++// 18 M  位置死区，单位 编码器 count（默认 0.1 count；先扣死区再乘 X）
+   { 'M', & POSITION_DEADBAND_COUNT },
+ // 19 F  外环全权限角，单位度（默认 5：|pitch-O|<=5° 时 outerLoopAuthority=1）
+   { 'F', & OUTER_FULL_ANGLE_DEG },
+@@ -140,15 +140,13 @@
+   }
+ }
+ 
+-// Upgrade the response profile without discarding O or other saved tuning.
+-// No flash write here. SAVE writes v5; a later v5 custom X/Y round-trips unchanged.
+-// An explicitly disabled position loop stays disabled.
++// v6 is the complete baseline explicitly requested on 2026-12-01.
++// Only CRC-valid v4/v5 records reach this adapter. Apply the new defaults in RAM;
++// do not erase or auto-SAVE. Subsequent v6 custom tuning restores unchanged.
+ static bool paramApplyStored(const float * values, uint16_t version) {
+-  paramApply(values);
+-  if (version != ParamStore::LEGACY_FORMAT_VERSION || positionKp <= 0.0001f) return false;
+-  positionKp = paramDefaults[paramSlotIndexOf('X')];
+-  MAX_POSITION_RETURN_SPEED = paramDefaults[paramSlotIndexOf('Y')];
+-  return true;
++  const bool migrated = version != ParamStore::FORMAT_VERSION;
++  paramApply(migrated ? paramDefaults : values);
++  return migrated;
+ }
+ 
+ // 写 flash 会停住取指 0.5ms（换扇区擦除可到 1s+），必须车静止才允许
+@@ -310,7 +308,7 @@
+     BTSerial.print((unsigned long) paramScan.seq);
+     BTSerial.print(" sector=");
+     BTSerial.println((int) paramScan.sector);
+-    if (paramDirty) BTSerial.println("PARAMS: migrated X/Y response profile; SAVE to persist");
++    if (paramDirty) BTSerial.println("PARAMS: v6 baseline applied; SAVE to persist");
+     // 当前扇区写满就先擦好另一块：这 1.1s 放在开机，比放在运行中安全得多
+     ParamStore::Store().prepare(paramPort, paramScan);
+   } else {
+--- before/software\firmware\test\run_response_profile_regressions.py
++++ software\firmware\test\run_response_profile_regressions.py
+@@ -9,6 +9,7 @@
+ import math
+ import re
+ import subprocess
++import configparser
+ 
+ fw=Path(__file__).resolve().parents[1];repo=fw.parents[1];src=fw/'src'
+ out=repo/'tmp/response-profile-regressions';out.mkdir(parents=True,exist_ok=True)
+@@ -40,10 +41,22 @@
+ position=(src/'remote/position_jog.cpp').read_text(encoding='utf-8-sig')
+ def value(text,name):return float(re.search(r'\b'+name+r'\s*=\s*([.\d]+)f;',text).group(1))
+ tau=value(cfg,'SPEED_MEAS_TAU_S');x=value(cascade,'positionKp');y=value(cascade,'MAX_POSITION_RETURN_SPEED')
+-assert (tau,x,y)==(.05,.08,4)
++m=value(cascade,'POSITION_DEADBAND_COUNT')
++assert (tau,x,y,m)==(.05,.1,5,.1)
++expected={'P':600,'D':2,'O':2,'Z':0,'L':9999,'S':100,'B':1000,'H':40,'R':.1,
++          'K':.1,'I':0,'N':3,'W':50,'J':.5,'E':0,'X':.1,'Y':5,'M':.1,'F':5,'G':10,'T':0,'U':0}
++slots=re.findall(r"\{\s*'([A-Z])',\s*&\s*(\w+)\s*\}",params)
++assert len(slots)==22
++all_source='\n'.join(p.read_text(encoding='utf-8-sig') for p in sorted(src.rglob('*.cpp')))
++# The first definitions of conditional P/D/O are the CONTROL_SCHEME=1 branch,
++# also compiled by PlatformIO; compare all 22 production initializers to the request.
++defaults={key:re.search(r'^float '+name+r'\s*=\s*([^;]+);',all_source,re.M).group(1).strip() for key,name in slots}
++assert {key:float(v.removesuffix('f')) for key,v in defaults.items()}==expected
++config=configparser.ConfigParser();config.read(fw/'platformio.ini',encoding='utf-8')
++assert config['platformio']['default_envs']=='wsc'
+ panel=repo/'software/ble-panel/ble_tune_panel.py'
+ panel_defaults={r[0]:r[2] for r in literal(panel,'PARAMS')}
+-assert panel_defaults['X']==x and panel_defaults['Y']==y
++assert panel_defaults==expected
+ # Connection implementation is deliberately outside the modified scope.
+ before=repo/'docs/validation/firmware/20261130-position-response/before/software/ble-panel/ble_tune_panel.py'
+ def ble_ast(path):
+@@ -60,17 +73,17 @@
+     'positionLoopActive','outerLoop','clearSpeedLoopForMotionBypass','clearMotionIntegrator')))
+ code=code.replace('COMMAND',extract(cmd,'handleTunableCommand'))
+ code=code[:code.index('int main(){')]+r'''
+-void responseReset(){reset();positionKp=NEW_X;MAX_POSITION_RETURN_SPEED=NEW_Y;control::speedMeasTauS=NEW_TAU;}
++void responseReset(){reset();positionKp=NEW_X;MAX_POSITION_RETURN_SPEED=NEW_Y;POSITION_DEADBAND_COUNT=NEW_M;control::speedMeasTauS=NEW_TAU;}
+ int main(){
+  responseReset();targetVehiclePosition=rampTargetCount=100;vehiclePosition=400;
+  for(int i=0;i<20;i++)step();
+- check(near(targetForwardSpeed,4)&&near(speedAngleCorrection,-.4f),"large error supplies 0.4deg forward correction");
++ check(near(targetForwardSpeed,5)&&near(speedAngleCorrection,-.5f),"large error supplies 0.5deg forward correction");
+  check(near(targetVehiclePosition,100)&&near(rampTargetCount,100),"large error preserves parking anchor");
+  responseReset();targetVehiclePosition=rampTargetCount=100;vehiclePosition=-200;
+  for(int i=0;i<20;i++)step();
+- check(near(targetForwardSpeed,-4)&&near(speedAngleCorrection,.4f),"reverse correction has equal bounded authority");
++ check(near(targetForwardSpeed,-5)&&near(speedAngleCorrection,.5f),"reverse correction has equal bounded authority");
+  responseReset();targetVehiclePosition=rampTargetCount=100;vehiclePosition=90;
+- step();check(near(speedAngleCorrection,.064f),"small position error remains proportional and survives J");
++ step();check(near(speedAngleCorrection,.099f),"small position error remains proportional and survives J");
+  responseReset();vehicleSpeed=-10;step();
+  check(fabsf(vehicleSpeedFiltered-10.0f/6)<.001f,"50ms filter improves first-step response");
+  for(int i=1;i<13;i++)step();
+@@ -91,7 +104,7 @@
+  printf("response profile: %d failures / %d checks\n",failures,checks);return failures?1:0;
+ }
+ '''
+-code=code.replace('NEW_X',repr(x)+'f').replace('NEW_Y',repr(y)+'f').replace('NEW_TAU',repr(tau)+'f')
++code=code.replace('NEW_X',repr(x)+'f').replace('NEW_Y',repr(y)+'f').replace('NEW_TAU',repr(tau)+'f').replace('NEW_M',repr(m)+'f')
+ compile_run('cascade-response',code)
+ 
+ store=literal(fw/'test/run_param_store_regressions.py','PROGRAM')
+@@ -103,6 +116,17 @@
+ helpers='\n#include <cctype>\nusing std::isfinite;\n'+globals_+'\n'+params[slot_start:slot_end]+r'''
+ static float paramDefaults[ParamStore::PARAM_COUNT];
+ '''+ '\n'.join(extract(params,n) for n in ('paramSlotIndexOf','paramCollect','paramApply','paramApplyStored'))
++helpers+=r'''
++static FakePort bootPort(4*sizeof(Record),2);
++static FlashPort& paramPort=bootPort;
++static Store::Scan paramScan;
++static bool paramDirty=true,paramSaved=false;
++struct SerialStub {
++ template<class T> void print(T){}
++ template<class T> void println(T){}
++} BTSerial;
++'''+extract(params,'paramsBoot')+'\nvoid seedCompiledDefaults(){\n'+ '\n'.join(
++    f"*paramSlots[paramSlotIndexOf('{key}')].ptr={v};" for key,v in defaults.items())+'\n}\n'
+ checks=r'''
+ #include <cstdlib>
+ #undef assert
+@@ -125,40 +149,51 @@
+         empty.raw(0)[RECORD_WORDS+3]^=1;
+         auto fallback=st.scan(empty,vals);assert(fallback.found&&fallback.seq==1);
+     }
+-    // A CRC-valid v4 record migrates X/Y only; O and all other values survive.
+-    {
+-        FakePort port(4*sizeof(Record),2);Store st;
++    // Actual paramsBoot: blank storage uses all 22 requested compiled defaults.
++    seedCompiledDefaults();paramsBoot();
++    assert(!paramSaved&&paramDirty);
++    float baseline[PARAM_COUNT];paramCollect(baseline);
++    // Actual boot imports v4 and v5 as the requested complete baseline in RAM.
++    for (uint16_t legacyVersion : {OLDER_FORMAT_VERSION,LEGACY_FORMAT_VERSION}) {
++        memset(bootPort.mem.data(),0xFF,bootPort.mem.size());bootPort.eraseCount=0;
++        Store st;
+         Record old={};old.magic=RECORD_MAGIC;old.version=LEGACY_FORMAT_VERSION;
++        old.version=legacyVersion;
+         old.count=PARAM_COUNT;old.seq=42;fill(old.values,.1f);
+         const int ix=paramSlotIndexOf('X'),iy=paramSlotIndexOf('Y'),io=paramSlotIndexOf('O');
+         old.values[ix]=1;old.values[iy]=2;old.values[io]=1.23f;
+-        old.crc=crc32(&old,RECORD_PAYLOAD_BYTES);memcpy(port.raw(0),&old,sizeof(old));
++        old.crc=crc32(&old,RECORD_PAYLOAD_BYTES);memcpy(bootPort.raw(0),&old,sizeof(old));
+         float vals[PARAM_COUNT],actual[PARAM_COUNT];
+-        auto scan=st.scan(port,vals);assert(scan.found&&scan.version==LEGACY_FORMAT_VERSION);
+-        paramDefaults[ix]=NEW_X;paramDefaults[iy]=NEW_Y;
+-        assert(paramApplyStored(vals,scan.version));paramCollect(actual);
+-        for(int i=0;i<PARAM_COUNT;i++)assert(actual[i]==(i==ix?NEW_X:(i==iy?NEW_Y:old.values[i])));
+-        // SAVE uses v5. Later custom values, including old smaller gains, remain valid.
++        seedCompiledDefaults();paramsBoot();paramCollect(actual);
++        assert(paramSaved&&paramDirty&&paramScan.version==legacyVersion);
++        for(int i=0;i<PARAM_COUNT;i++)assert(actual[i]==baseline[i]);
++        assert(bootPort.eraseCount==0&&memcmp(bootPort.raw(0),&old,sizeof(old))==0);
++        // SAVE uses v6. Later custom values, including calibrated O, stay intact.
+         actual[ix]=.02f;actual[iy]=2;bool erased=false,deferred=false;
+-        assert(st.save(port,actual,scan,erased,false,deferred));assert(!erased&&scan.version==FORMAT_VERSION);
+-        auto fresh=st.scan(port,vals);assert(fresh.version==FORMAT_VERSION&&fresh.seq==43);
+-        assert(!paramApplyStored(vals,fresh.version));paramCollect(actual);
++        actual[io]=1.23f;
++        assert(st.save(bootPort,actual,paramScan,erased,false,deferred));
++        assert(!erased&&paramScan.version==FORMAT_VERSION);
++        seedCompiledDefaults();paramsBoot();
++        assert(!paramDirty&&paramScan.version==FORMAT_VERSION&&paramScan.seq==43);
++        paramCollect(actual);
+         assert(actual[ix]==.02f&&actual[iy]==2&&actual[io]==1.23f);
+-        // Explicitly disabled X is preserved when importing old tuning.
++        // Newly saved v6 disabled X remains disabled; no forced profile on each boot.
+         vals[ix]=0;vals[iy]=2;
+-        assert(!paramApplyStored(vals,LEGACY_FORMAT_VERSION));paramCollect(actual);
++        paramCollect(vals);vals[ix]=0;
++        assert(!paramApplyStored(vals,FORMAT_VERSION));paramCollect(actual);
+         assert(actual[ix]==0&&actual[iy]==2&&actual[io]==1.23f);
+         // Compatibility is narrow: CRC-valid unknown future versions stay invalid.
+         FakePort invalid(4*sizeof(Record),2);old.version=FORMAT_VERSION+1;
+         old.crc=crc32(&old,RECORD_PAYLOAD_BYTES);memcpy(invalid.raw(0),&old,sizeof(old));
+         assert(!st.scan(invalid,vals).found);
+     }
+-    puts("PASS: v4 import changes only enabled X/Y; O preserved; v5 custom values and disabled X preserved");
++    puts("PASS: all 22 defaults match request; actual boot imports v4/v5 without flash writes; v6 custom tuning restores");
+     puts("PASS: CRC, unknown-version rejection, runtime erase deferral, append and corrupt-record fallback");
+ '''
+ extra=extra.replace('NEW_X',repr(x)+'f').replace('NEW_Y',repr(y)+'f')
+ store=store.replace('EXTRA_TESTS',extra)
+ compile_run('store-and-profile',store)
+ (out/'results.json').write_text(json.dumps({'tau_s':tau,'position_kp':x,'position_speed_limit':y,
+-    'position_angle_limit_at_K01_deg':.4,'scope':'host behavior and persistence only; vehicle stability unverified'},indent=2),encoding='utf-8')
++    'position_angle_limit_at_K01_deg':.5,'compiled_baseline':expected,
++    'scope':'host behavior and persistence only; vehicle stability unverified'},indent=2),encoding='utf-8')
+ print('PASS: response behavior, persistence compatibility, panel defaults and unchanged BLE client')

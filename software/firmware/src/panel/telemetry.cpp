@@ -1,4 +1,6 @@
 #include "panel/telemetry.h"
+#include "control/imu.h"
+#include "panel/jetson_link.h"
 
 // ============================================================
 // panel/telemetry.cpp —— 蓝牙实例、发送环形缓冲、D/G 帧
@@ -138,7 +140,16 @@ void flushTelemetryTx() {
     if (toSend <= 0) break;
     uint16_t n = 0;
     while (n < toSend && txHead != txTail) {
-      BTSerial.write((uint8_t) txBuffer[txTail]);
+      // 文本模式旁路点（唯一出口）：**同一个字节变量**先写 BLE，再镜像到第二串口。
+      // 因为 UART2 拿到的就是 txBuffer 里的原始字节（不做二次格式化、不改行尾），
+      // 所以 Jetson 侧的 D/G 行与蓝牙逐字节相同——这是"镜像"而非"重新生成"。
+      const uint8_t outByte = (uint8_t) txBuffer[txTail];
+      BTSerial.write(outByte);
+#if JETSON_UART && JETSON_FRAME_MODE == 0
+      // Jetson 文本帧模式：逐字节镜像（含 D/G 行、命令回显、`?` 回复，行尾原样）。
+      // availableForWrite()==0 时由 pushMirrorByte 丢字节并丢到行尾，绝不阻塞本 400Hz 循环。
+      jetson_link::pushMirrorByte(outByte);
+#endif
       txTail = (txTail + 1) % TX_BUF_SIZE;
       n++;
     }
@@ -213,7 +224,7 @@ void prepareCommandResponse() {
 //   列 39 speedAngleLimited        N 限幅后、slew 前目标角 ×100 → 0.01°
 //   列 40 balanceAccelEffectiveLimit 本拍实际增量限幅，Hz/10ms
 //   列 41 rawSpeedEncoderMode      编码器来源 0=双路平均 1=仅enc1 2=仅enc2
-//   列 42 dynamicR                 动态 R ×1000（0.02~1.20，越大越不信 accPitch）
+//   列 42 dynamicR                 legacy R slot ×1000 (Fusion = 0)
 //   列 43 accelMagnitudeError      |加速度模长-1g| ×1000 → 0.001g
 //   列 44 fallStopCount            倒地保护累计触发次数（%lu）
 //   列 45 telemGyroAbsMax          窗口内 max|gyroPitchRate| ×100 → 0.01°/s
@@ -238,12 +249,12 @@ void prepareCommandResponse() {
 //   列 63 positionJog.speed        ×1000 → 0.001 count/50ms（当前实现恒 0）
 //   列 64 positionJog.goal         ×100 → 0.01 count
 //   列 65 positionJog.referenceSpeed ×1000 → 0.001 count/50ms
-//   列 66 positionLean.requested   ×1000 → 0.001°
-//   列 67 positionLean.applied     ×1000 → 0.001°
+//   列 66 0.0f   ×1000 → 0.001°
+//   列 67 0.0f     ×1000 → 0.001°
 //   列 68 positionJog.arrival.error ×100 → 0.01 count
 //   列 69 positionJog.arrival.goodWindows 连续达标窗口数，个
-//   列 70 positionLean.kp          ×1000000 → 1e-6 deg/count
-//   列 71 positionLean.limit       ×1000 → 0.001°
+//   列 70 0.0f          ×1000000 → 1e-6 deg/count
+//   列 71 0.0f       ×1000 → 0.001°
 //   列 72 manualForward.rate       ×1000 → 0.001°/s
 //   列 73 manualForward.phase      0 IDLE / 1 MOVE / 2 BRAKE
 //   列 74 manualForward.normalAuthority ×1000 → 0.001（0~1，^ 通路回归权重）
@@ -260,8 +271,8 @@ void sendSlow() {
   (int) balanceOutput, // 6  直立PD合计 Hz
   (int)(speedAngleCorrection * 100.0f), // 7  速度目标角修正 *100
   (int)(outerLoopAuthority * 1000.0f), // 8  外环权限 *1000
-  (int) 0, // 9  直接制动通道已删除（SPEC §5），列位保留填 0
-  (int) 0, // 10 直接制动通道已删除（SPEC §5），列位保留填 0
+  (int)0, // 9 retired direct movement offset, Hz
+  (int) integratedMotorSpeedCommand, // 10 balance correction, Hz
   (int)(positionSpeedTarget * 1000.0f), // 11 位置环生成的目标速度 *1000
   (int) mixedBalanceOutput, // 12 直立+直接制动，限幅前 Hz
   (int) limitedBalanceOutput, // 13 总输出限幅后、slew前 Hz
@@ -280,20 +291,20 @@ void sendSlow() {
   (int) motor1LastCommandHz, // 26 电机1实际命令 Hz
   (int) motor2LastCommandHz, // 27 电机2实际命令 Hz
   (int)(accPitch * 100.0f), // 28 加速度计角度 *100
-  (int)(kalmanBias * 1000.0f), // 29 Kalman偏置 *1000
+  (int)(kalmanBias * 1000.0f), // 29 legacy bias slot, Fusion build = 0
   (int)(gyroIntegAngle * 100.0f), // 30 陀螺积分角 *100
-  (int) balanceAccelRawOutput, // 31 直立PD换算的原始频率增量 Hz/update
-  (int) balanceAccelLimitedOutput, // 32 S限幅后的频率增量 Hz/update
+  (int)(balanceAccelRawOutput * 1000.0f), // 31 直立PD换算的原始频率增量 Hz/update
+  (int)(balanceAccelLimitedOutput * 1000.0f), // 32 S限幅后的频率增量 Hz/update
   (int) integratedMotorSpeedCommand, // 33 增量积分后的STEP频率 Hz
   (int)(speedError * 1000.0f), // 34 速度误差 *1000
-  (int)(speedPContribution * 100.0f), // 35 速度P项角度贡献 *100
+  (int)(speedPContribution * 100.0f), // 35 speed PI proportional angle, 0.01deg
   (int)(speedIContribution * 100.0f), // 36 速度I项角度贡献 *100
   (int)(speedAngleUnclamped * 100.0f), // 37 N限幅前速度目标角 *100
   (int)(speedAngleLimited * 100.0f), // 38 N限幅后、slew前目标角 *100
-  (int) balanceAccelEffectiveLimit, // 39 本拍实际STEP频率增量限幅 Hz/update
+  (int)(balanceAccelEffectiveLimit * 1000.0f), // 39 本拍实际STEP频率增量限幅 Hz/update
   (int) rawSpeedEncoderMode, // 40 编码器来源 0=双路平均 1=仅enc1 2=仅enc2
-  (int)(dynamicR * 1000.0f), // 41 dynamicR*1000（0.02~1.20，越大越不信accPitch）
-  (int)(accelMagnitudeError * 1000.0f), // 42 |加速度模长-1g|*1000（动态R的驱动量，判据是否选错看这里）
+  (int)(dynamicR * 1000.0f), // 41 legacy R slot (Fusion = 0)
+  (int)(accelMagnitudeError * 1000.0f), // 42 |加速度模长-1g|*1000（瞬时原始诊断；Fusion 不用旧动态R）
   (unsigned long) fallStopCount, // 43 倒地保护累计触发次数（抓250ms采样漏掉的短促误触发）
   (int)(telemGyroAbsMax * 100.0f), // 44 窗口内max|gyro| *100  ← 判别陀螺是否有尖峰
   (int)(telemAccPitchDevMax * 100.0f), // 45 窗口内max|accPitch-gyroIntegAngle| *100
@@ -302,8 +313,17 @@ void sendSlow() {
   (int)(telemKalmanBiasMax * 1000.0f), // 48 窗口内 kalmanBias 最大值 *1000
   (int)(manualForward.requested * 1000.0f), (int)(manualForward.applied * 1000.0f), (int)(0.0f), // manualI1000：自学习已移除，固定 0（保持 D 帧列数不变）
   (int) manualTurn.requested, (int) positionHoldSuspended, (manualForward.needsZero ? 1: 0) | (manualTurn.needsZero ? 2: 0), (unsigned long)(millis() - manualForward.receivedMs), 5, // manualControlMode: 5=fixed +/-2deg smooth hold
-  (int)(targetVehiclePosition * 100), (int) positionJog.active, (unsigned long) positionJog.sequence, positionJog.reason, (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3)), (int)(positionJog.speed * 1000), (int)(positionJog.goal * 100), (int)(positionJog.referenceSpeed * 1000), (int)(positionLean.requested * 1000), (int)(positionLean.applied * 1000), (int)(positionJog.arrival.error * 100), positionJog.arrival.goodWindows, (int)(positionLean.kp * 1000000), (int)(positionLean.limit * 1000), (int)(manualForward.rate * 1000), manualForward.phase, (int)(manualForward.normalAuthority() * 1000));
+  (int)(targetVehiclePosition * 100), (int) positionJog.active, (unsigned long) positionJog.sequence, positionJog.reason, rawSpeedEncoderMode, (int)(positionJog.speed * 1000), (int)(positionJog.goal * 100), (int)(positionJog.referenceSpeed * 1000), (int)(0.0f * 1000), (int)(0.0f * 1000), (int)(positionJog.arrival.error * 100), positionJog.arrival.goodWindows, (int)(0.0f * 1000000), (int)(0.0f * 1000), (int)(manualForward.rate * 1000), manualForward.phase, (int)(manualForward.normalAuthority() * 1000));
   if (n > 0 && (size_t) n < sizeof (line)) txPushLine(line, (uint16_t) n);
+  // Separate 1Hz diagnostic frame; D/G field layouts remain unchanged.
+  const auto &it=control::imuTiming;
+  char timing[192];
+  const int tn=snprintf(timing,sizeof(timing),"I,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%u,%u",
+      (unsigned long)millis(),(unsigned long)it.reads,(unsigned long)it.accReady,
+      (unsigned long)it.gyroReady,(unsigned long)it.bothReady,(unsigned long)it.noReady,
+      (unsigned long)it.statusErrors,(unsigned long)it.dataErrors,(unsigned long)it.maxReadUs,
+      (unsigned)it.accConf,(unsigned)it.gyrConf);
+  if(tn>0 && (size_t)tn<sizeof(timing))txPushLine(timing,(uint16_t)tn);
   // 窗口极值清零，开始累积下一个 250ms 窗口（必须在上面取值之后）
   diagResetWindow();
 }

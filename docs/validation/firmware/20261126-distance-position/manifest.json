@@ -1,0 +1,43 @@
+{
+  "date": "2026-11-26",
+  "env": "wsc",
+  "uploaded": true,
+  "physical_motion_tested": false,
+  "flash_bytes": 94720,
+  "ram_bytes": 8456,
+  "firmware": {
+    "firmware.elf": "d54dcba28c5547c2f52b31e304ae1b211c981907b623cebd40872618c9a2ac8f",
+    "firmware.bin": "a58787f947fc8fd17ccc7ce5a12d51084bcace4922df8b9f422a08994873c72b"
+  },
+  "sources": {
+    "software/firmware/src/remote/position_jog.h": "6f4ba41dfcb174c557b448dbba273f6ee103d5d1811d4174393d7f558dff2d9c",
+    "software/firmware/src/remote/position_jog.cpp": "644f1cf57b2fd003698b9de48b99a668a0a8f5f660ca811ffe92a4159f1e90a7",
+    "software/firmware/src/remote/remote_control.cpp": "ff62be9b9dd6d210e02f274b51c79855fe0492bd4528dbfff2f49138b02d221c",
+    "software/firmware/src/panel/cmd.cpp": "8043ad2a60c7f72c550a59d2f89b22b2011758e15898c0cd5d78efd6758503a6",
+    "software/firmware/src/control/cascade.cpp": "b49eb56fcb274cb375feebb6cae4bd2fb325b0ea27e90f5a5ed08a0c2c0a9bcc",
+    "software/ble-panel/ble_tune_panel.py": "3b6348519c6509ef6b387cd92acd2cdef6d0cee82ac2e47473e34581c2e86af1"
+  },
+  "tests": {
+    "distance_integration": "PASS",
+    "original_wsc_distance_rejection": "PASS",
+    "parking": "17/17",
+    "direction_total_angle": "10/10",
+    "panel_distance_and_chart": "PASS",
+    "panel_persistence": "PASS",
+    "csv_formats": 7,
+    "connection_code_unchanged": "AST equality PASS"
+  },
+  "settings": {
+    "J": 0.5,
+    "X": 0.02,
+    "default_distance_mm": 10,
+    "max_ui_distance_mm": 18,
+    "heartbeat_ms": 100,
+    "firmware_heartbeat_timeout_ms": 500,
+    "firmware_operation_timeout_ms": 12000
+  },
+  "stability_claim": "Not physically verified; no claim that existing oscillation is eliminated",
+  "upload_date": "2026-11-27",
+  "upload_status": "Programming Finished / Verified OK / Resetting Target",
+  "upload_duration_s": 8.952
+}

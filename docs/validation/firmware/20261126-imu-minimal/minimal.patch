@@ -1,0 +1,237 @@
+--- before/control/attitude.cpp
++++ after/control/attitude.cpp
+@@ -74,13 +74,11 @@
+ //   存储复用已废弃的 compAngle（互补滤波残留，calibrateIMU 只写不读）：不新增 .bss，
+ //   默认 env RAM 保持 8400B（见 compAngle 定义处说明）；开机初值即初始倾角，语义吻合。
+ #define lastTrustedAccPitch compAngle
+-// accPitchIsTrustedNow：本拍 accPitch 是否可信｜无参 ｜ 返回 bool。
+-//   判据（见 cfg.h）：|a|-1g ≤ ACC_ERR_UNTRUST(g) 且 |accPitch| ≤ ACC_PITCH_UNTRUST_DEG(°)。
+-//   不设持久标志：可信度只由当拍输入决定，无需跨拍保存（省 4B .bss）；updateAttitude 与
+-//   updateKalman 共用本函数，保证"选哪路测量值"与"是否做测量修正"用的是同一判据。
++// Norm gating only rejects invalid acceleration measurements. A real static
++// tilt above 60 degrees is still a valid gravity direction, not a sensor glitch.
+ static inline bool accPitchIsTrustedNow() {
+-  return (accelMagnitudeError <= ACC_ERR_UNTRUST) &&
+-         (fabsf(accPitch) <= ACC_PITCH_UNTRUST_DEG);
++  return isfinite(accPitch) && isfinite(accelMagnitudeError) &&
++         accelMagnitudeError <= ACC_ERR_UNTRUST;
+ }
+ 
+ // ============================================================
+@@ -98,80 +96,55 @@
+ // ============================================================
+ // Kalman
+ // ============================================================
+-// updateKalman：二阶 Kalman 融合一拍（角度 + 陀螺零偏两个状态）。
+-// 参数：measuredAngle=加速度角 deg；measuredRate=陀螺角速度 deg/s；dt=周期 s。返回 kalmanAngle（deg）。
+-// 步骤：①状态预测 angle+=dt*(rate-bias)
+-//   ②黑障早退：accPitchIsTrustedNow()=false 时只保留陀螺预测、状态/协方差全冻结（不更新 bias）
+-//   ③协方差预测 P（Q_angle/Q_bias 控制发散速度）
+-//   ④创新 innovation=measuredAngle-angle ⑤S=P00+dynamicR、K=[P00/S,P10/S]
+-//   ⑥状态修正（bias 修正后硬钳位 ±KALMAN_BIAS_CLAMP_DPS）⑦协方差修正（标准 Joseph 化简版）。
+-// 调用：updateAttitude 每 400Hz 拍 ｜ 边界：dynamicR 必须由调用方先算好；
+-//   P 矩阵量纲：P00 deg²、P01/P10 deg·deg/s、P11 (deg/s)²，deg 与 deg/s 不混用。
+-//   依赖本文件的 accPitchIsTrustedNow() 判据；measuredAngle 在不可信拍是冻结的 lastTrustedAccPitch。
++// Two-state angle/bias Kalman. References: lgitrt estimate_pitch() for
++// prediction on rejected measurements, innovation gating, adaptive R and Joseph
++// update; PX4 AttitudeEstimatorQ for low-rate bias learning.
+ float updateKalman(float measuredAngle, float measuredRate, float dt) {
+-  // --------------------------------------------------------
+-  // 1. 状态预测（陀螺积分，去零偏）
+-  // --------------------------------------------------------
+-  float rate = measuredRate - kalmanBias;
+-  kalmanAngle += dt * rate;
+-  // --------------------------------------------------------
+-  // 2. 加速度不可信拍（黑障）：只保留陀螺预测，状态/协方差全冻结
+-  // --------------------------------------------------------
+-  // updateAttitude 已判 accPitch 不可信（模长误差/角度越界），传入的是冻结的 lastTrustedAccPitch。
+-  // ① 不套用测量：冻结值若按正常权重回灌，innovation=冻结值-角度 会把角度钉在冻结值上
+-  //    （主机回归：真实倾斜 15° 时 pitch 只有 0.0°，即"冻结在 0"）。
+-  // ② 不更新 bias：防坏值驱动零偏（kalmanBias 保持）。
+-  // ③ 协方差也一起冻结（不预测/不修正）：若照常预测，P01/P10 会随 P11 发散并把 P00 顶大
+-  //    （主机实测 30s 黑障 P00=928 deg²），一旦恢复可信就以 K0≈1 把角度猛拽到可疑测量上，
+-  //    经 5° 毛刺抑制后 pitchPrev 可能被长期钉住。冻结协方差 = 黑障期间"保持模型"，
+-  //    恢复时按黑障前增益平滑重同步。
+-  if (!accPitchIsTrustedNow()) {
+-    return kalmanAngle;
+-  }
+-  // --------------------------------------------------------
+-  // 3. 协方差预测
+-  // --------------------------------------------------------
++  if (!isfinite(measuredRate) || !isfinite(dt) || dt <= 0.0f) return kalmanAngle;
++  kalmanAngle += dt * (measuredRate - kalmanBias);
++
++  // Prediction always advances, including while accel is rejected.
+   P00 += dt * (dt * P11 - P01 - P10 + Q_angle);
+   P01 -= dt * P11;
+   P10 -= dt * P11;
+   P11 += Q_bias * dt;
+-  // --------------------------------------------------------
+-  // 4. 测量创新
+-  // --------------------------------------------------------
+-  float innovation = measuredAngle - kalmanAngle;
+-  // --------------------------------------------------------
+-  // 动态测量噪声
+-  //
+-  // 车辆静止/低动态时 dynamicR ≈ 0.03
+-  // 车辆加速或振动明显时 dynamicR 增大，
+-  // 从而暂时减少加速度角对Kalman的修正。
+-  // --------------------------------------------------------
+-  // S：创新方差 = P00[deg²] + dynamicR[deg²]（R 越大越不信加速度计）。
+-  float S = P00 + dynamicR;
+-  // --------------------------------------------------------
+-  // 5. Kalman增益
+-  // --------------------------------------------------------
+-  // Kalman 增益 K=[P00/S, P10/S]，单位无量纲（deg²/deg²、deg·dps/deg²）。
+-  float K0 = P00 / S;
+-  float K1 = P10 / S;
+-  // --------------------------------------------------------
+-  // 6. 状态修正
+-  // --------------------------------------------------------
++  if (!accPitchIsTrustedNow() || !isfinite(measuredAngle)) return kalmanAngle;
++
++  const float innovation = remainderf(measuredAngle - kalmanAngle, 360.0f);
++  float measurementR = dynamicR;
++  float variance = P00 + measurementR;
++  if (!isfinite(variance) || variance <= 0.0f) return kalmanAngle;
++  // Reject an inconsistent direction even when |a| remains near 1g (3 sigma).
++  // There is no absolute innovation cutoff: after a measurement outage,
++  // growing prediction uncertainty allows valid data to re-acquire the angle.
++  if (innovation * innovation > 9.0f * variance) return kalmanAngle;
++
++  float K0 = P00 / variance;
++  // Limit a measurement correction by increasing R, preserving covariance
++  // consistency instead of clipping the internal angle after the update.
++  if (fabsf(K0 * innovation) > PITCH_GLITCH_DEG) {
++    measurementR = fmaxf(measurementR,
++                        P00 * (fabsf(innovation) / PITCH_GLITCH_DEG - 1.0f));
++    variance = P00 + measurementR;
++    K0 = P00 / variance;
++  }
++  // Bias is learned only from low-dynamic, small-residual measurements.
++  const bool learnBias = accelMagnitudeError <= ACC_ERR_LOW &&
++                         fabsf(measuredRate) < 10.0f && fabsf(innovation) <= 8.0f;
++  const float K1 = learnBias ? P10 / variance : 0.0f;
+   kalmanAngle += K0 * innovation;
+-  kalmanBias += K1 * innovation;
+-  // 零偏硬钳位（±KALMAN_BIAS_CLAMP_DPS）：>2°/s 的"零偏"实际是在吸收真实转动，见 cfg.h 依据。
+-  kalmanBias = clampf(kalmanBias, -KALMAN_BIAS_CLAMP_DPS, KALMAN_BIAS_CLAMP_DPS);
+-  // --------------------------------------------------------
+-  // 7. 协方差修正
+-  // --------------------------------------------------------
+-  float oldP00 = P00;
+-  float oldP01 = P01;
+-  P00 -= K0 * oldP00;
+-  P01 -= K0 * oldP01;
+-  P10 -= K1 * oldP00;
+-  P11 -= K1 * oldP01;
++  kalmanBias = clampf(kalmanBias + K1 * innovation,
++                     -KALMAN_BIAS_CLAMP_DPS, KALMAN_BIAS_CLAMP_DPS);
++
++  // Joseph update supports K1=0 without falsely reducing bias uncertainty.
++  const float old00 = P00, old01 = P01, old10 = P10, old11 = P11;
++  const float a = 1.0f - K0;
++  P00 = a * a * old00 + K0 * K0 * measurementR;
++  P01 = a * (old01 - K1 * old00) + K0 * K1 * measurementR;
++  P10 = a * (old10 - K1 * old00) + K0 * K1 * measurementR;
++  P11 = old11 - K1 * (old01 + old10) + K1 * K1 * (old00 + measurementR);
++  P01 = P10 = 0.5f * (P01 + P10);
+   return kalmanAngle;
+-
+ }
+ 
+ // ============================================================
+@@ -180,10 +153,10 @@
+ // updateAttitude：400Hz 姿态链总入口（无参/无返回）。
+ // ① accPitch=加速度角-pitchZero；② gyroPitchRate=GY_DIRECTION*(gy-gyroYZero)；
+ // ③ 模长/误差；④ dynamicR：errRatio 与 innovRatio 取大者线性插值 R_LOW~R_HIGH；
+-// ④.5 可信度闸门：|a|-1g>ACC_ERR_UNTRUST 或 |accPitch|>ACC_PITCH_UNTRUST_DEG → 不可信，
++// ④.5 模长异常拒绝测量；方向异常由 updateKalman 的创新门控筛选。
+ //    本拍改用 lastTrustedAccPitch 冻结输入（updateKalman 内跳过测量修正、不更新 bias）；
+-// ⑤ pitch=updateKalman(measuredAccPitch,gyroPitchRate,CONTROL_DT)；⑥ 单步 |Δ|>5° 毛刺用 pitchPrev 顶替；
+-// ⑦ gyroIntegAngle 独立积分（去 bias）；⑧ imuForwardAccelG=dir*(az+sin(pitch))，限幅±0.60g 后低通；
++// ⑤ Kalman预测/修正；⑥ 控制侧输出步长限制，pitchPrev每拍跟进，不永久拒绝大差值；
++// ⑦ gyroIntegAngle 积分（共用bias，并非独立真值）；⑧ imuForwardAccelG=dir*(az+sin(pitch))，限幅±0.60g 后低通；
+ // ⑨ 按 accelMagnitudeError 分档 imuSpeedPredictionTrust（1.0/0.45/0.12）；⑩ gyroTurnRate。
+ // 调用：control::tick400() 每 400Hz 拍一次 ｜ 边界：所有输出为有限值；毛刺抑制只动 pitch，不改 Kalman 内部状态。
+ void updateAttitude() {
+@@ -217,7 +190,7 @@
+   // 高速/振动：R大(1.20)，acc权重低，防止线性加速度污染角度
+   // 双判据：(1) 加速度模长误差（振动/线性加速度）(2) 方向分歧 innovation（毛刺）
+   // 真实运动：accPitch 与 gyroInt 同步变化 → innovRatio 小 → 不影响
+-  // accPitch 单拍毛刺：gyroInt 不动 → innovRatio 大 → dynamicR 拉满 → 只信陀螺
++  // accPitch 单拍毛刺：gyroInt 不动 → innovRatio 大 → dynamicR 拉满 → 降低加速度权重
+   // errRatio：|a|-1g 归一化到 [0,1]（ACC_ERR_HIGH=0.10g 对应 1.0）——振动/线性加速度判据。
+   float errRatio = accelMagnitudeError / ACC_ERR_HIGH;
+   if (errRatio > 1.0f) {
+@@ -235,7 +208,7 @@
+   // --------------------------------------------------------
+   // 4.5 加速度可信度闸门：不可信拍冻结 accPitch 输入
+   // --------------------------------------------------------
+-  // 判据（见 cfg.h）：|a|-1g > ACC_ERR_UNTRUST(g) 或 |accPitch| > ACC_PITCH_UNTRUST_DEG(°)。
++  // 模长异常先拒绝；正常模长的方向异常仍需通过创新门控。
+   // 理由：2026-11-26 实测 accel 完全不可信（|a|-1g 峰值 1.6g、accPitch ±91°）。旧逻辑只按
+   //   dynamicR 削权后仍把坏值喂进 Kalman，经 P10/innovation 把 kalmanBias 喂到 -13.2~+11.3°/s，
+   //   真实转动被 bias 吸收 → 车实际歪十几度而 pitch≈0。
+@@ -250,19 +223,12 @@
+   // 5. Kalman融合
+   // --------------------------------------------------------
+   // Kalman 融合（dt=CONTROL_DT=2.5ms）；返回的是无毛刺抑制的 kalmanAngle。
+-  // 不可信拍传的是冻结值，updateKalman 内部会跳过本拍测量修正（只做陀螺预测）。
++  // 不可信拍跳过测量修正，但角度和协方差预测继续进行。
+   pitch = updateKalman(measuredAccPitch, gyroPitchRate, CONTROL_DT);
+-  // ---- Pitch 毛刺抑制：单步突变>±5° 判为IMU/卡尔曼毛刺，用上一有效值替代 ----
+-  // 用步长差而非绝对限幅：车正常还要走大角度(±10°+)，绝对限幅会砍正常反馈；
+-  // 而 400Hz 下单步>5° 是倒摆+电机也到不了的物理上限，只会掐真毛刺，不动正常响应。
+-  {
+-  // 毛刺抑制：单步变化超过 ±PITCH_GLITCH_DEG(5°) 判为毛刺，本拍沿用 pitchPrev；
+-  //   正常大角度运动不受影响（400Hz 下单车真实单步角位移远小于 5°）。
+-    float dPitch = pitch - pitchPrev;
+-    if (dPitch > PITCH_GLITCH_DEG) pitch = pitchPrev;
+-    else if (dPitch < - PITCH_GLITCH_DEG) pitch = pitchPrev;
+-    else pitchPrev = pitch;
+-  }
++  // Bound the control-facing step, but always advance the reference. The old
++  // rejection left pitchPrev unchanged forever after a persistent >5 deg gap.
++  pitch = pitchPrev + clampf(pitch - pitchPrev, -PITCH_GLITCH_DEG, PITCH_GLITCH_DEG);
++  pitchPrev = pitch;
+   // 真实KF输入角 = gyroPitchRate 去掉 kalmanBias 后在 400Hz 积分。
+   // 只发这个积分角，电脑端不再做 5Hz 快照积分，根治面板紫线漂移。
+   // 真实 KF 输入角的独立积分：只发这个角给上位机，避免 5Hz 快照积分造成的紫线漂移。
+--- before/core/cfg.h
++++ after/core/cfg.h
+@@ -381,8 +381,8 @@
+ //   -13.2~+11.3°/s，把真实转动"吃掉"：车实际歪十几度而 pitch 仍≈0。
+ // ============================================================
+ // bias 硬钳位 ｜ 单位 deg/s ｜ ±2.0；写：updateKalman 每拍 bias 修正后钳位。
+-//   依据：真实陀螺零偏（热漂+装调）量级 <1°/s；任何 >2°/s 的"零偏"必然是在吸收真实转动，
+-//   而不是零偏。钳位只兜底，正常学习（长时间静止时缓慢跟踪）不受影响。
++//   2°/s is an existing engineering guard, not a universal physical bias bound.
++//   Learning is additionally gated by motion and innovation in attitude.cpp.
+ const float KALMAN_BIAS_CLAMP_DPS = 2.0f;
+ 
+ // bias 随机游走（过程噪声）｜ 单位 (deg/s)²/s ｜ 0.003（原 0.03 的 1/10）。
+@@ -394,12 +394,6 @@
+ //   依据：静止/匀速时误差 <0.04g；实测坏段均值 0.64g、峰值 1.6g，0.15g 可干净切分。
+ //   读：control/attitude.cpp 的 accPitchIsTrustedNow() 闸门（不可信拍冻结 accPitch 输入、不更新 bias）。
+ const float ACC_ERR_UNTRUST = 0.15f;
+-
+-// accPitch 异常门限 ｜ 单位 deg ｜ 60；|accPitch| > 60° 判不可信。
+-//   依据：正常直立控制范围远小于 ±60°（倒地判据在更小角度已触发）；atan2 解算在接近水平/
+-//   翻转时会给出 ±90°/±180° 伪角度（实测 ±91°），这类值不能当测量喂进 Kalman。
+-//   读：同 ACC_ERR_UNTRUST（accPitchIsTrustedNow()）。
+-const float ACC_PITCH_UNTRUST_DEG = 60.0f;
+ 
+ // 直立增量分频比 ｜ 单位=400Hz 拍数 ｜ 4 → 每 10ms 算一次 100Hz 端点增量，再把该增量均分到 4 个 400Hz 小步执行。
+ //   读：updateBalance()。
+--- before/control/attitude.h
++++ after/control/attitude.h
+@@ -20,7 +20,7 @@
+ // updateKalman：二阶 Kalman（角度+陀螺零偏）融合一拍 ｜ 参数 measuredAngle=加速度角 deg、
+ //   measuredRate=陀螺角速度 deg/s、dt=周期 s（400Hz 时 0.0025）｜ 返回 融合角 kalmanAngle deg。
+ //   调用：updateAttitude 每 400Hz 拍 ｜ 边界：写入 P00..P11/kalmanBias；dynamicR 由调用方先算好，
+-//   本函数不做 NaN 守卫（输入来自有限值链路）。
++//   Invalid rate/dt inputs retain the previous estimate; invalid accel skips measurement correction.
+ float updateKalman(float measuredAngle, float measuredRate, float dt);
+ 
+ // 400Hz 姿态更新：accPitch / gyroPitchRate / dynamicR / pitch / gyroIntegAngle

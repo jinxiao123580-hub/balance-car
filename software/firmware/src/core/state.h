@@ -49,11 +49,9 @@ extern int encoder2Direction;
 //   4.24 会漂 +28.5mm/s）｜ 写：panel O/LOAD/DEF、flash 读回 ｜ 读：updateAuthority（相对角基准）、
 //   main 倒地判据、remote 位置/点动角度保护、遥测 ｜ 400Hz 级。
 extern float balanceAngleOffset;
-// balanceKp：直立环 P 增益（面板 P）｜ 单位 Hz/deg（再经 R 缩放成 Hz/100Hz 增量）｜ 默认 1000 ｜
-//   写：panel P/LOAD/DEF ｜ 读：updateBalance ｜ 400Hz。
+// P: wheel acceleration per pitch error, m/s²/rad.
 extern float balanceKp;
-// balanceKd：直立环 D 增益（面板 D）｜ 单位 Hz/(deg/s) ｜ 默认 100 ｜ 写：panel D/LOAD/DEF ｜
-//   读：updateBalance ｜ 400Hz。
+// D: wheel acceleration per pitch rate, m/s²/(rad/s).
 extern float balanceKd;
 // BALANCE_OUTPUT_LIMIT_HZ：直立输出绝对限幅（面板 L）｜ 单位 Hz ｜ 默认 1750（≈109mm/s 极速；
 //   ±2000/4000 站不住、30000 大角度瞬间失步）｜ 写：panel L/LOAD/DEF ｜ 读：updateBalance 积分后钳位、
@@ -87,9 +85,8 @@ extern float MAX_TARGET_FORWARD_SPEED;
 //   **2026-11-23：不要改它来翻速度环方向**（与 lean/点动映射共用）；dir=-1 下 speedKp 必须为正才是负反馈。
 //   写：无（常量）｜ 读：outerLoop、remote 点动方向 ｜ 100Hz。
 extern int speedLoopDirection;
-// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 **+0.10**（**K 必须为正**才是
-//   负反馈；2026-11-23 静置实测 +0.10 最优：摆 7.2~8.0mm/漂移 +0.01mm/s；K=-0.10 是正反馈，摆 139mm/Δ 46.7°）｜
-//   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
+// Profile 9: K in deg/(m/s), I in deg/m, N in deg. PI runs at 400Hz in StepPid.
+// Historical comments below describe retired cascade versions.
 extern float speedKp;
 // speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（暂关）｜
 //   **I 必须与 K 同号 = 正**（当前 K=+0.10）：P/I/D 相加后统一乘 speedLoopDirection(-1)，反号会让积分与 P 反向；
@@ -106,17 +103,11 @@ extern float MAX_SPEED_ANGLE;
 // SPEED_INTEGRAL_LIMIT：速度积分累积上限（面板 W）｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
 //   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选积分钳位 ｜ 100Hz。
 extern float SPEED_INTEGRAL_LIMIT;
-// positionKp：位置 P 外环增益（面板 X）＝运动控制 v2 的总开关 ｜ 单位 (count/50ms)/count ｜
-//   默认 0（Phase A：v2 默认关，X 0.02 打开做对比）｜ X>0.0001 走 v2（位置斜坡+位置环），X=0 旧行为｜
-//   写：panel X/LOAD/DEF ｜ 读：control::outerLoop（v2 位置环）、remote 运动计划 ｜ 100Hz。
+// X: position-to-velocity gain, 1/s; zero disables position correction.
 extern float positionKp;
-// MAX_POSITION_RETURN_SPEED：位置环输出（目标速度）限幅（面板 Y）｜ 单位 count/50ms ｜
-//   默认 2.0（≈3.7mm/s；旧 0.30≈0.56mm/s 太小）｜ 写：panel Y/LOAD/DEF ｜
-//   读：control::outerLoop（v2 位置环）、remote 运动计划 ｜ 100Hz。
+// Y: maximum position correction, mm/s.
 extern float MAX_POSITION_RETURN_SPEED;
-// POSITION_DEADBAND_COUNT：位置死区（面板 M）｜ 单位 平均编码器 count ｜ 默认 2（≈0.19mm；
-//   旧 12≈1.11mm 会让 v2 位置环起步迟钝）｜ 写：panel M/LOAD/DEF ｜
-//   读：control::outerLoop（v2 位置环，连续扣除）、remote 运动计划 ｜ 100Hz。
+// M: position tolerance in mm (historical variable name).
 extern float POSITION_DEADBAND_COUNT;
 // turnKp：转向环 P 增益（面板 T）｜ 单位 Hz/deg ｜ 默认 0（转向环当前关闭）｜ 写：panel T/LOAD/DEF ｜
 //   读：remote::updateTurn ｜ 400Hz。
@@ -149,23 +140,19 @@ extern float targetTurnRate;
 //   速度目标 = v2 的位置环输出 velCmd（X>0）或 targetForwardSpeed（X=0 旧路径）｜
 //   写：outerLoop、故障清零 ｜ 读：outerLoop(P/D)、遥测第34列 ｜ 100Hz。
 extern float speedError;
-// speedPContribution：速度 P 项 = speedKp*speedError ｜ 单位 deg ｜ 写：outerLoop ｜
-//   读：outerLoop 合成、遥测第35列 ｜ 100Hz。
+// Velocity-feedback contribution, m/s².
 extern float speedPContribution;
 // speedIContribution：速度 I 项 = speedKi*speedIntegral ｜ 单位 deg ｜ 写：outerLoop ｜
 //   读：outerLoop 合成、遥测第36列 ｜ 100Hz。
 extern float speedIContribution;
-// speedAngleUnclamped：N 限幅前的速度修正角 = dir*(P+I+D)+jogLeanOffset ｜ 单位 deg ｜
-//   写：outerLoop ｜ 读：outerLoop 限幅、遥测第37列 ｜ 100Hz。
+// Retired angular-correction wire slot, always zero.
 extern float speedAngleUnclamped;
-// speedAngleLimited：N 限幅后、slew 前的目标角 ｜ 单位 deg，范围 ±MAX_SPEED_ANGLE ｜
-//   写：outerLoop ｜ 读：outerLoop slew、遥测第38列 ｜ 100Hz。
+// Retired angular-correction wire slot, always zero.
 extern float speedAngleLimited;
 // speedIntegral：速度 I 积分累积 ｜ 单位 (count/50ms)·s ｜ 范围 ±SPEED_INTEGRAL_LIMIT（另有抗饱和判定）｜
 //   写：outerLoop、故障/运动清零、remote 捕获位置 ｜ 读：outerLoop ｜ 100Hz。
 extern float speedIntegral;
-// speedAngleCorrection：速度环输出、实际叠加到目标倾角的修正量（经 0.10°/拍 slew）｜ 单位 deg ｜
-//   写：outerLoop、clearSpeedLoopForMotionBypass ｜ 读：updateAuthority、remote 运动 seed、遥测第7列 ｜ 100Hz。
+// Retired angular-correction wire slot, always zero.
 extern float speedAngleCorrection;
 // speedErrorPrev：上一拍速度误差（微分用）｜ 单位 count/50ms ｜ 写：outerLoop、故障清零 ｜
 //   读：outerLoop ｜ 100Hz。
@@ -284,7 +271,7 @@ extern float positionError;
 //   outerLoop（v2：speedCmd+trim；X=0 旧路径）、故障清零 ｜ 读：遥测第11列、remote/main ｜ 100Hz。
 extern float positionSpeedTarget;
 // rampTargetCount：运动控制 v2 的位置斜坡目标 ｜ 单位 平均编码器 count ｜
-//   v2 路径下每 100Hz 累加 speedCmd*MOTION_RAMP_DT_RATIO；SP=0 时锁到 vehiclePosition（不许回位拉扯）｜
+//   v2 运动时每 100Hz 推进位置参考；SP=0 时保持事件级捕获的 targetVehiclePosition ｜
 //   写：outerLoop（v2 路径）、clearMotionIntegrator()（故障/保护路径 = vehiclePosition）｜
 //   读：outerLoop 位置环 @100Hz。
 extern float rampTargetCount;
@@ -340,7 +327,7 @@ extern float az;
 extern float gx;
 // gy：陀螺 Y 原始角速度（=俯仰轴，readBMI270 里取反）｜ 单位 deg/s ｜ 写：readBMI270 ｜ 读：updateAttitude。
 extern float gy;
-// gz：陀螺 Z 原始角速度（偏航轴，readBMI270 里取反）｜ 单位 deg/s ｜ 写：readBMI270 ｜ 读：当前控制不用（仅保留原始值）。
+// gz：陀螺 Z 原始角速度（偏航轴，readBMI270 里取反）｜ 单位 deg/s ｜ 写：readBMI270 ｜ 读：Fusion 全六轴融合及开机校准。
 extern float gz;
 // pitchZero：俯仰安装零点偏置 ｜ 单位 deg ｜ 初值 PITCH_MOUNT_OFFSET_DEG ｜ 写：calibrateIMU 重置 ｜
 //   读：updateAttitude 算 accPitch=加速度角-pitchZero ｜ 开机一次。
@@ -350,59 +337,26 @@ extern float pitchZero;
 extern float gyroYZero;
 // gyroXZero：转向轴陀螺零偏 ｜ 单位 deg/s ｜ 写：calibrateIMU ｜ 读：updateAttitude 算 gyroTurnRate ｜ 开机一次。
 extern float gyroXZero;
-// accPitch：加速度计解算倾角（已减 pitchZero）｜ 单位 deg ｜ 写：updateAttitude 400Hz ｜ 读：updateKalman 测量、
-//   遥测第28列、diag ｜ 400Hz。
-extern float accPitch;
-// pitch：Kalman 融合倾角（控制主量，含毛刺抑制）｜ 单位 deg ｜ 写：updateAttitude 400Hz ｜
-//   读：直立环/外环/倒地判据/手动/遥测 ｜ 400Hz。
-extern float pitch;
-// gyroPitchRate：俯仰角速度（已减零偏、已定向）｜ 单位 deg/s ｜ 写：updateAttitude 400Hz ｜
-//   读：直立 D 项、updateKalman、遥测/diag ｜ 400Hz。
-extern float gyroPitchRate;
-// gyroTurnRate：转向角速度（gx 减零偏后定向）｜ 单位 deg/s ｜ 写：updateAttitude 400Hz ｜
-//   读：updateTurn 的 legacy PD、遥测 ｜ 400Hz。
-extern float gyroTurnRate;
-// gyroIntegAngle：陀螺积分角（去 kalmanBias 后在 400Hz 积分）｜ 单位 deg ｜ 写：updateAttitude 每拍累加 ｜
-//   读：updateAttitude 算加速计分歧、遥测第30列 ｜ 400Hz。
-extern float gyroIntegAngle;
-// kalmanAngle：Kalman 内部角度状态（原始输出）｜ 单位 deg ｜ 写：updateKalman、calibrateIMU 初始化 ｜
-//   读：updateKalman 返回值；控制用 pitch（毛刺抑制后）｜ 400Hz。
-extern float kalmanAngle;
-// compAngle：互补滤波角度残留状态 ｜ 单位 deg ｜ 写：calibrateIMU 初始化 ｜ 读：无（互补滤波已删除，仅历史保留）。
-extern float compAngle;
-// pitchPrev：上一有效 pitch（毛刺抑制基准）｜ 单位 deg ｜ 写/读：updateAttitude 毛刺判定 ｜ 400Hz。
-extern float pitchPrev;
-// kalmanBias：Kalman 估计的陀螺零偏 ｜ 单位 deg/s ｜ 写：updateKalman 每拍修正 ｜ 读：updateAttitude 积分/分歧、
-//   遥测第29列、diag ｜ 400Hz。
+// Full AHRS third-axis startup gyro bias, deg/s.
+extern float gyroZZero;
+// Attitude interface (Fusion AHRS, 400 Hz). Angle convention and units unchanged.
+extern float accPitch;          // raw gravity angle minus fixed pitchZero, deg
+extern float pitch;             // Fusion gravity-projected pitch, deg
+extern float gyroPitchRate;     // startup-calibrated pitch rate, deg/s
+extern float gyroTurnRate;      // startup-calibrated turn rate, deg/s
+extern float gyroIntegAngle;    // diagnostic gyro-only integral, deg
+extern float accelMagnitude;    // instantaneous norm, g
+extern float accelMagnitudeError; // instantaneous |norm-1|, g
+// Legacy D-frame column names, both zero: no Kalman bias learner or dynamic R.
 extern float kalmanBias;
-// P00：角度估计方差 ｜ 单位 deg² ｜ 初值 1.0 ｜ 写/读：updateKalman 预测+修正、calibrateIMU 初始化 ｜ 400Hz。
-extern float P00;
-// P01：角度-零偏协方差 ｜ 单位 deg·(deg/s) ｜ 初值 0 ｜ 写/读：updateKalman ｜ 400Hz。
-extern float P01;
-// P10：零偏-角度协方差 ｜ 单位 (deg/s)·deg ｜ 初值 0 ｜ 写/读：updateKalman（结构上 P10=P01）｜ 400Hz。
-extern float P10;
-// P11：零偏估计方差 ｜ 单位 (deg/s)² ｜ 初值 1.0 ｜ 写/读：updateKalman ｜ 400Hz。
-extern float P11;
-// Q_angle：角度过程噪声 ｜ 单位 deg²/s ｜ 0.01 ｜ 写：无（常量）｜ 读：updateKalman 协方差预测 ｜ 400Hz。
-extern float Q_angle;
-// Q_bias：零偏过程噪声 ｜ 单位 (deg/s)²/s ｜ 0.03 ｜ 写：无（常量）｜ 读：updateKalman ｜ 400Hz。
-extern float Q_bias;
-// accelMagnitude：三轴加速度模长 ｜ 单位 g ｜ 静止≈1.0 ｜ 写：updateAttitude ｜ 读：算 accelMagnitudeError。
-extern float accelMagnitude;
-// accelMagnitudeError：| |a|-1g | ｜ 单位 g ｜ 写：updateAttitude ｜ 读：dynamicR/信任分档、遥测第42列 ｜ 400Hz。
-extern float accelMagnitudeError;
-// dynamicR：加速度角动态测量噪声 ｜ 单位 deg² ｜ 0.02~1.20 连续插值 ｜ 写：updateAttitude 400Hz ｜
-//   读：updateKalman（S=P00+R）、遥测第41列 ｜ 400Hz。
 extern float dynamicR;
-// targetBalanceAngle：直立环目标倾角 = O + authority*(normalAuthority*speedAngleCorrection+leanOffset) ｜
-//   单位 deg ｜ 写：updateAuthority 400Hz、setup/故障清零 ｜ 读：updateBalance、手动 seed、遥测第3列 ｜ 400Hz。
+// Fixed mechanical balance reference O, degrees; velocity does not modify it.
 extern float targetBalanceAngle;
-// balanceOutput：直立 PD 原始输出（P+D）｜ 单位 Hz（等效）｜ 写：updateBalance 400Hz ｜
-//   读：速度预测 Q、遥测第6列、diag ｜ 400Hz。
+// Pitch and pitch-rate acceleration sum, Hz/s.
 extern float balanceOutput;
-// balancePOutput：直立 P 项 ｜ 单位 Hz ｜ 写：updateBalance 400Hz ｜ 读：遥测第4列 ｜ 400Hz。
+// Pitch contribution to STEP acceleration, Hz/s.
 extern float balancePOutput;
-// balanceDOutput：直立 D 项 ｜ 单位 Hz ｜ 写：updateBalance 400Hz ｜ 读：遥测第5列 ｜ 400Hz。
+// Pitch-rate contribution to STEP acceleration, Hz/s.
 extern float balanceDOutput;
 // turnOutput：转向环输出（左右轮差动 Hz）｜ 单位 Hz ｜ 写：updateTurn 400Hz、故障清零 ｜
 //   读：mixMotors、遥测第15列 ｜ 400Hz。
@@ -414,21 +368,18 @@ extern float finalBalanceOutput;
 extern float mixedBalanceOutput;
 // limitedBalanceOutput：总限幅后输出 ｜ 单位 Hz ｜ 写：updateBalance ｜ 读：finalBalanceOutput 赋值、遥测第13列 ｜ 400Hz。
 extern float limitedBalanceOutput;
-// balanceAccelRawOutput：100Hz 端点未限幅频率增量 ｜ 单位 Hz/update ｜ 写：updateBalance ｜
-//   读：限幅计算、遥测第31列 ｜ 100Hz。
+// Unclamped total wheel acceleration, m/s².
 extern float balanceAccelRawOutput;
-// balanceAccelLimitedOutput：S/H/软窗口限幅后的频率增量 ｜ 单位 Hz/update ｜ 写：updateBalance ｜
-//   读：均分小步、遥测第32列 ｜ 100Hz。
+// Clamped wheel acceleration, m/s².
 extern float balanceAccelLimitedOutput;
-// balanceAccelEffectiveLimit：本拍实际增量限幅 ｜ 单位 Hz/update ｜ 写：updateBalance ｜ 读：限幅、遥测第39列 ｜ 100Hz。
+// Active physical acceleration limit, m/s².
 extern float balanceAccelEffectiveLimit;
 // highSpeedAccelProtectionActive：高速加速保护本次是否生效 ｜ bool ｜ 写：updateBalance ｜
 //   读：当前无读者（诊断保留）｜ 100Hz。
 extern bool highSpeedAccelProtectionActive;
 // balanceAccelSubstepOutput：端点增量均分到 4 个 400Hz 小步的值 ｜ 单位 Hz/2.5ms ｜ 写/读：updateBalance ｜ 400Hz。
 extern float balanceAccelSubstepOutput;
-// integratedMotorSpeedCommand：增量积分得到的 STEP 目标频率 ｜ 单位 Hz ｜ 范围 ±BALANCE_OUTPUT_LIMIT_HZ ｜
-//   写：updateBalance 400Hz ｜ 读：加速保护判据、遥测第33列 ｜ 400Hz。
+// Read-only mirror of the sole PID wheel-speed integrator, STEP Hz.
 extern float integratedMotorSpeedCommand;
 // balanceAccelDivider：400Hz→100Hz 分频计数 ｜ 0~3 ｜ 写/读：updateBalance ｜ 400Hz。
 extern uint8_t balanceAccelDivider;
@@ -452,3 +403,7 @@ extern uint32_t telemetryDivider;
 extern uint32_t fastTelemetryDivider;
 // btRxBytes：蓝牙累计接收字节数 ｜ 单位 字节（uint32 回绕）｜ 写：panel::poll ｜ 读：遥测 G 帧第8列 ｜ 每圈轮询。
 extern uint32_t btRxBytes;
+
+// Active PID acceleration limit (S), m/s².
+extern float MAX_WHEEL_ACCEL_MPS2;
+extern float motionFeedforwardSpeed; // count/50ms, forward-positive, distance trajectory only

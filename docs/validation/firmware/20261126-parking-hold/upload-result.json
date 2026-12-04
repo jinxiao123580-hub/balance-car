@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-26",
+  "environment": "wsc",
+  "result": "Programming Finished / Verified OK / Resetting Target",
+  "firmware_elf_sha256": "aa63b137d143dae52d599c4dc6eda3d320a12bdc3b2ed451eee0aaa1d873703d",
+  "flash_bytes": 94136,
+  "ram_bytes": 8456,
+  "movement_commands_sent": false,
+  "runtime_parameters_verified": true,
+  "readback_status": "Verified through original panel launcher and PAR-backed CSV, no tuning or directional movement commands sent by Codex",
+  "runtime_parameters": {
+    "J": 0.5,
+    "X": 0.02
+  },
+  "runtime_readback_status": "Verified through original panel launcher and PAR-backed CSV, no tuning or directional movement commands sent by Codex",
+  "runtime_readback_source": "D:\\AI项目总库\\02_机器人与机械工程\\PlatformIO项目\\pinghengche\\balance-car-showcase\\docs\\validation\\recordings\\ble_tune_log_20261126_213010_439_p32856.csv"
+}

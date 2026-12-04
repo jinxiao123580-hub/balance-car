@@ -14,14 +14,32 @@ _PROJECT_ROOT = _ProjectPath(__file__).resolve().parents[2]
     P/Kp D/Kd O/平衡点 Z/死区 L/限幅 S/斜坡
     K/speedKp I/speedKi Q/speedDirectKp H/MAX_SPEED_DIRECT_OUTPUT
     N/MAX_SPEED_ANGLE W/SPEED_INTEGRAL_LIMIT F/OUTER_FULL G/OUTER_DISABLE
-    N/MAX_SPEED_ANGLE W/SPEED_INTEGRAL_LIMIT F/OUTER_FULL G/OUTER_DISABLE
     T/turnKp U/turnKd R/verticalLoopGain   ?=回显全部
   - 固件已加 WHEEL_TO_HZ_SCALE=4 量纲标定：直投 = Q * speedError * 4（有效增益=Q×4）
-  - 面板默认载入当前分阶段调参基线：先用目标角速度环验证低频回正，Q=0 暂停直接制动
+  - 面板默认载入 scheme 0 安全基线（2026-11-23 极性修正后 K=+0.10）。
 用法：python ble_tune_panel.py
+
+scheme 1 hybrid（WSC 角度环 + cascade 编码器速度/位置环；固件 env:wsc, CONTROL_SCHEME==1）
+------------------------------------------------------------------------------------
+本面板只改 UI/文案/预设，**不改 BLE 协议**：面板→车仍只发文本命令（P/D/K/I/L/O/SP/MS/? …）。
+hybrid 下 WSC 内部速度项关闭（WSC_INTERNAL_VELOCITY_LOOP=0），两套环分工（查 firmware
+control/scheme_wsc.h、cascade.cpp 与 balance.cpp 的 scheme1 调用块确认）：
+    面板 P (Hz/deg)        → WSC 角度环 Kp_pwm = P / 2.6   （参考 350 ⇔ P=910）
+    面板 D (Hz/(deg/s))    → WSC 角度环 Kd_pwm = D / 2.6   （D 通道固件内已带 15ms 低通）
+    面板 K / I             → cascade 编码器速度环 speedKp / speedKi（不再走 WSC 的 K×400/I×70）
+    面板 N                 → 倾角偏置限幅 MAX_SPEED_ANGLE（外环修正角上限）
+    面板 X / Y / M         → cascade 位置环 Kp（X=0 关位置环）/ 修正速度限幅 / 位置死区
+    面板 J / E / W / F / G → cascade 速度误差死区门控 / 速度环 Kd / 积分限幅 / 外环权限角
+    面板 L (Hz)            → 最终 STEP 频率限幅（直接生效）
+    面板 O                 → 平衡点（参考 ZHONGZHI，上电回闪存值；单次改动 ≤0.3°）
+    SP / MS                → 速度指令 / 速度指令量程（RAM-only 两字母命令，不写 flash）
+    hybrid 不参与控制：Z/S/H/R/B（旧 100Hz 加速度积分链）、T/U（转向环）；保留发送以兼容 scheme 0。
+固件 PAR 回显目前不带方案号，因此方案标识是静态标签（不改固件协议）；若将来回显带
+SCHEME=n，on_telem 会自动改显示。
 """
 import asyncio, sys, csv, os, time, threading, re
 from collections import deque
+from twin_bridge import ShadowBridge
 
 try:
     import matplotlib
@@ -64,20 +82,21 @@ def make_csv_path():
         OUT_DIR, f"ble_tune_log_{stamp}_{millis:03d}_p{os.getpid()}.csv")
 
 # 10Hz 调试帧 G 的列（与固件 sendFastTelemetry 一致）
+IMU_HEADERS = ["ms", "reads", "accReady", "gyroReady", "bothReady", "noReady", "statusErrors", "dataErrors", "maxReadUs", "accConf", "gyrConf"]
 FAST_HEADERS = ["ms", "pos100", "speed1000", "pitch100", "target100", "finalHz", "manualReq1000", "rxBytes"]
 
 # 遥测列（与固件 sendTelemetry 完整控制链一致，整数缩放）+ 参数列
 TELEM_COLS = [
     "ms", "pitch100", "gyro100", "target100",
-    "balPHz", "balDHz", "balHz", "spdAng100", "auth1000",
-    "spdDirRawHz", "spdDirHz", "posSpdTarget1000", "mixHz", "limitedHz",
+    "pitchAccelHzPerSec", "rateAccelHzPerSec", "balanceAccelHzPerSec", "spdAng100", "auth1000",
+    "motionOffsetHz", "balanceCorrectionHz", "posSpdTarget1000", "mixHz", "limitedHz",
     "finalHz", "turnHz", "speed1000", "raw1000",
     "speedAccel1000", "predSpeed1000", "predDelta1000", "spdDirUnclampedHz",
     "pos100", "posError100", "enc1", "enc2", "m1Hz", "m2Hz", "accPitch100",
     "kalmanBias1000", "gyroIntegAngle100",
-    "balAccelRawHzStep", "balAccelLimitedHzStep", "integratedSpeedHz",
-    "speedError1000", "speedP100", "speedI100",
-    "speedAngleUnclamped100", "speedAngleLimited100", "balAccelEffectiveLimitHzStep",
+    "totalAccel1000", "limitedAccel1000", "integratedSpeedHz",
+    "speedError1000", "speedPAngle100", "speedI100",
+    "speedAngleUnclamped100", "speedAngleLimited100", "maxAccel1000",
     "rawSpeedEncoderMode",
     "dynamicRx1000", "accelMagErrX1000", "fallStopCount",
     "gyroAbsMax100", "accPitchDevMax100", "balHzAbsMax",
@@ -92,31 +111,42 @@ TELEM_COLS = [
 ]
 
 # 参数定义: (命令字母, 变量名, 默认值, 最小, 最大, 小数位, 单位, 中文显示名)
-# 默认值 = 当前调参基线。连接后的车端回显只显示在右侧，不覆盖这些待下发输入值。
+# 默认值 = 2026-12-01 回位试调基线（WSC混合）；连接后的车端回显只显示在右侧，
+# 不覆盖这些待下发输入值。要 1:1 复刻 WSC 参考工程请点“WSC 参考基线”预设（P=910 D=0 K=0.10 I=0.01 L=1750）。
+# hybrid 生效项见下方 PARAM_GROUPS；P/D 进 WSC 角度环，其余（K/I/N/X/Y/M/J/E/W/F/G）由 cascade 解释。
 PARAMS = [
-    ("P", "balanceKp", 1000.0, -10000.0, 10000.0, 0, "Hz/°", "直立环P"),
-    ("D", "balanceKd", 100.0, -10000.0, 10000.0, 1, "Hz·s/°", "直立环D阻尼"),
-    ("O", "balanceAngleOffset", 2.99, -10000.0, 10000.0, 2, "°", "平衡目标角"),
-    ("Z", "deadband", 0.0, -10000.0, 10000.0, 2, "°", "死区(°内不动)"),
-    ("L", "limitHz", 1750.0, -10000.0, 10000.0, 0, "Hz", "输出限幅"),
-    ("S", "maxAccelIncrement", 100.0, -10000.0, 10000.0, 0, "Hz/10ms", "常规STEP频率增量限幅"),
-    ("B", "highSpeedAccelStartHz", 1000.0, -10000.0, 10000.0, 0, "Hz", "高速继续加速保护起点"),
-    ("H", "highSpeedAccelLimitHz", 40.0, -10000.0, 10000.0, 0, "Hz/10ms", "高速继续加速增量上限"),
-    ("R", "balanceAccelScale", 0.1, -10000.0, 10000.0, 4, "", "直立PD→频率增量比例"),
-    ("K", "speedKp", -0.10, -10000.0, 10000.0, 2, "", "速度环P"),
-    ("I", "speedKi", 0.0, -10000.0, 10000.0, 2, "", "速度环I(条件积分)"),
-    ("N", "MAX_SPEED_ANGLE", 0.8, -10000.0, 10000.0, 1, "°", "速度修正角上限"),
-    ("W", "SPEED_INTEGRAL_LIMIT", 50.0, -10000.0, 10000.0, 1, "", "速度积分限幅"),
-    ("J", "speedErrorDeadband", 2.0, -10000.0, 10000.0, 2, "", "速度误差死区"),
-    ("E", "speedKd", 0.0, -10000.0, 10000.0, 3, "", "速度环微分阻尼"),
-    ("X", "positionKp", 5.0, -10000.0, 10000.0, 3, "", "位置P→目标速度"),
-    ("Y", "maxPositionReturnSpeed", 1.0, -10000.0, 10000.0, 2, "count/50ms", "最大回位速度"),
-    ("M", "positionDeadband", 0.0, -10000.0, 10000.0, 1, "count", "位置死区"),
-    ("F", "OUTER_FULL_ANGLE", 5.0, -10000.0, 10000.0, 1, "°", "外环全权限角"),
-    ("G", "OUTER_DISABLE_ANGLE", 10.0, -10000.0, 10000.0, 1, "°", "外环退出角"),
-    ("T", "turnKp", 0.0, -10000.0, 10000.0, 1, "", "转向P"),
-    ("U", "turnKd", 0.0, -10000.0, 10000.0, 1, "", "转向D"),
+    ("P","pitchKp",50.0,0.0,200.0,2,"m/s²/rad","角度反馈"),
+    ("D","pitchKd",1.0,0.0,50.0,2,"m/s²/(rad/s)","角速度反馈"),
+    ("O","balanceAngleOffset",1.0,-30.0,30.0,2,"°","机械平衡点"),
+    ("L","limitHz",9999.0,0.0,20000.0,0,"Hz","最大STEP频率"),
+    ("S","maxWheelAccel",4.0,0.01,10.0,2,"m/s²","最大轮加速度"),
+    ("K","velocityKp",6.8755,0.0,50.0,4,"°/(m/s)","速度P→倾角"),
+    ("I","velocityKi",6.8755,0.0,50.0,4,"°/m","速度I→倾角"),
+    ("N","maxSpeedAngle",3.0,0.1,10.0,2,"°","倾角修正上限"),
+    ("X","positionKp",1.0,0.0,10.0,3,"1/s","位置纠偏（0=关闭）"),
+    ("Y","maxReturnSpeed",50.0,0.0,112.0,2,"mm/s","最大回位速度"),
+    ("M","positionTolerance",0.1,0.0,100.0,2,"mm","位置容差"),
+    ("T","turnKp",0.0,-10000.0,10000.0,1,"Hz/°","转向P"),
+    ("U","turnKd",0.0,-10000.0,10000.0,1,"Hz/(°/s)","转向D"),
 ]
+SCHEME1_BANNER = "控制方案：位置 → 速度PI → 动态倾角 → 直立PD → STEP"
+SCHEME1_BANNER_SUB = "K/I根据速度误差连续调整倾角 · N限制修正幅度 · O为机械基准 · P/D直立控制"
+SCHEME1_INVALID = ()
+PARAM_GROUPS = (
+    ("① 平衡与速度反馈",("P","D","O","K","I","N")),
+    ("② 位置与运动范围",("X","Y","M","MS")),
+    ("③ 执行器与转向",("S","L","T","U")),
+)
+# 两字母 RAM-only 速度指令项：固件 cmd.cpp 的 SP/MS（不随 ? 单字母回显、不写 flash/CSV）。
+# 字段同 PARAMS：命令、变量名、默认值、最小、最大、小数位、单位、中文显示名。
+RAM_CMDS = (
+    ("MS", "MAX_TARGET_FORWARD_SPEED", 10.8, 0.5, 60.0, 1, "count/50ms", "SP 量程（速度指令总上限）"),
+    ("SP", "speedCmd", 0.0, -60.0, 60.0, 2, "count/50ms（+后退/−前进）", "速度指令 SP（+后退/−前进）"),
+)
+# 预设按钮：按钮名 -> ((命令字母, 数值), ...)。点一下只发已有文本命令，末尾自动 ? 回读。
+PRESETS = (
+    ("PID初始参数",(("P",50.0),("D",1.0),("K",6.8755),("I",6.8755),("N",3.0),("S",4.0),("X",1.0),("Y",50.0),("M",0.1))),
+)
 
 CSV_HEADERS = (["time_s"] + TELEM_COLS +
                [f"{cmd}_{name}" for cmd, name, *_ in PARAMS])
@@ -295,8 +325,13 @@ class BleClient:
 from PyQt5.QtWidgets import (QApplication, QWidget, QGridLayout, QLabel, QLineEdit,
                              QSlider, QPushButton, QTextEdit, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox,
-                             QScrollArea, QFrame)
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QTimer, QEvent
+                             QScrollArea, QFrame, QTabWidget)
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QTimer, QEvent, QCoreApplication, QLibraryInfo
+from PyQt5 import __file__ as _qt_package_file
+
+# 部分 Qt 5 环境会把中文安装路径写成问号；在 QApplication 创建前纠正插件目录。
+if not _ProjectPath(QLibraryInfo.location(QLibraryInfo.PluginsPath)).is_dir():
+    QCoreApplication.setLibraryPaths([str(_ProjectPath(_qt_package_file).parent / "Qt5" / "plugins")])
 
 
 class Bridge(QObject):
@@ -307,16 +342,19 @@ class Bridge(QObject):
 class TunePanel(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("平衡车蓝牙调参面板 + 录制")
+        self.setWindowTitle("平衡车蓝牙调参面板 + 录制 · WSC角度环+编码器速度/位置环 (hybrid)")
         self.ble = BleClient()
         self.bridge = Bridge()
         self.param_val = {}   # cmd -> float sent value
         self.log_lock = threading.RLock()
+        self._twin = ShadowBridge(TELEM_COLS, _PROJECT_ROOT / "software/ble-panel/twin.local.json")
         self.csv_f = None
         self.csv_w = None
         self.csv_path = None
         self.fast_f = None
         self.fast_path = None
+        self.imu_f = None
+        self.imu_path = None
         self.csv_rows = 0
         self.csv_recording = False
         self.csv_error = ""
@@ -329,6 +367,12 @@ class TunePanel(QWidget):
         self._plot_raw = deque(maxlen=2000)     # 直接测角度 (accPitch100/100)
         self._plot_gyro = deque(maxlen=2000)    # 陀螺仪积分角度（面板本地积分）
         self._plot_target = deque(maxlen=2000)  # 目标角 (target100/100)
+        self._position_t = deque(maxlen=2000)
+        self._position_actual = deque(maxlen=2000)
+        self._position_target = deque(maxlen=2000)
+        self._position_target_t = deque(maxlen=2000)
+        self._position_target_mm = None
+        self._speed_limit_sent = None
         self._gyro_angle = 0.0                 # 陀螺积分累计角 °
         self._gyro_prev_ms = None              # 上一遥测的 ms（用于 dt）
         self._plot_timer = None
@@ -342,12 +386,23 @@ class TunePanel(QWidget):
         self._car_speed = 0.0         # 车端实测速度 counts/50ms
         self._motion_closed_loop = False   # 车端是否 MOTION=2（速度闭环前后）
         self._firmware_tag = "未知"        # 车端 FW= 回显，用于确认面板/固件是否同版
-        self._par_seen = False             # 本次连接是否已收到 PAR
+        self._pid_compatible = False; self._par_seen = False             # 本次连接是否已收到 PAR
         self._param_saved = False          # 车端 PAR 的 SAVED=1/0（参数是否已存进 flash）
         self._param_persist_supported = False   # 固件是否支持 SAVE/LOAD/DEF（PAR 里有 SAVED=）
         self._car_rx_bytes = 0             # 车端累计收到的 BLE 字节（诊断写入通道）
         self._par_retries = 0              # PAR 补问次数
         self._move_supported = False
+        self._distance_supported = False
+        self._fixed_goal_supported = False
+        self._distance_synced = False
+        self._distance_id = 0
+        self._distance_delta = 0.0
+        self._distance_pending = self._distance_active = self._distance_cancel = False
+        self._distance_sent_at = 0.0
+        self._distance_origin_mm = None
+        self._distance_goal_mm = None
+        self._car_position_mm = 0.0
+        self._distance_status = "等待定距固件回显"
         self._turn_zero_pending = False
         self._turn_future = None
         self._turn_supported = False
@@ -359,170 +414,214 @@ class TunePanel(QWidget):
         self._turn_timer.setInterval(100)
         self._turn_timer.timeout.connect(self.turn_tick)
         self._turn_timer.start()
+        self._twin_timer = QTimer(self)
+        self._twin_timer.setInterval(1000)
+        self._twin_timer.timeout.connect(lambda: self.twin_status.setText(self._twin.status))
+        self._twin_timer.start()
         self.bridge.text.connect(self.on_telem)
         self.bridge.msg.connect(self.on_msg)
-        self.ble.recv_cb = lambda s: self.bridge.text.emit(s)
+        self.ble.recv_cb = lambda s: (self._twin.feed(s), self.bridge.text.emit(s))
         self.ble.conn_cb = lambda s: self.bridge.msg.emit(s)
         self.ble.start()
         self.open_csv()
-        self.param_val = {cmd: dflt for cmd, _, dflt, *_ in PARAMS}
+        self.param_val = {cmd: dflt for cmd, _, dflt, *_ in list(PARAMS) + list(RAM_CMDS)}
         self.car_param_val = dict(self.param_val)
 
     # ---------- UI ----------
     def build_ui(self):
+        self.setWindowTitle("平衡车控制台")
         outer = QVBoxLayout(self)
-        # 底部留 24px：即使窗口被拉到任务栏下方，日志框也不会被盖住
-        outer.setContentsMargins(8, 8, 8, 24)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
         top = QHBoxLayout()
         self.status = QLabel("未连接")
-        self.record_status = QLabel("录制：准备中")
-        self.record_status.setStyleSheet("color:#ef6c00;")
-        self.btn_conn = QPushButton("连接")
+        self.btn_conn = QPushButton("连接车辆")
         self.btn_conn.clicked.connect(self.do_connect)
-        self.btn_ask = QPushButton("? 回显")
+        self.btn_ask = QPushButton("刷新状态")
         self.btn_ask.clicked.connect(self.do_ask)
-        self.btn_all = QPushButton("下发全部")
-        self.btn_all.clicked.connect(self.send_all)
-        self.btn_capture = QPushButton("当前位置设为回位点")
-        self.btn_capture.clicked.connect(self.capture_position)
-        # 参数持久化（2026-11-10）：改完参数发 SAVE 写进车端 flash，断电不丢，
-        # 不再需要为了留住一组整定值去接 ST-Link 重烧。
-        self.btn_save = QPushButton("保存到车端")
-        self.btn_save.setToolTip("把车端当前 22 项参数写入 STM32 内部 flash（需车静止）")
-        self.btn_save.clicked.connect(self.do_save)
-        self.btn_load = QPushButton("从车端读回")
-        self.btn_load.setToolTip("用 flash 里已保存的一组覆盖车端当前参数")
-        self.btn_load.clicked.connect(self.do_load)
-        self.btn_def = QPushButton("恢复出厂值")
-        self.btn_def.setToolTip("只在车端 RAM 里恢复编译默认值，不覆盖已保存记录")
-        self.btn_def.clicked.connect(self.do_def)
-        self.save_state = QLabel("参数：未同步")
-        self.btn_new_record = QPushButton("开始新录制")
-        self.btn_new_record.clicked.connect(self.start_new_recording)
-        self.btn_stop_record = QPushButton("停止录制")
-        self.btn_stop_record.clicked.connect(self.stop_recording)
-        top.addWidget(self.status); top.addStretch()
-        top.addWidget(self.record_status)
-        top.addWidget(self.btn_new_record); top.addWidget(self.btn_stop_record)
-        top.addWidget(self.btn_conn); top.addWidget(self.btn_ask)
-        top.addWidget(self.btn_all); top.addWidget(self.btn_capture)
-        top.addWidget(self.btn_save); top.addWidget(self.btn_load); top.addWidget(self.btn_def)
-        top.addWidget(self.save_state)
+        top.addWidget(self.status, 1)
+        top.addWidget(self.btn_conn)
+        top.addWidget(self.btn_ask)
+        self.btn_twin = QPushButton("实时模型 / 仿真预跑")
+        self.btn_twin.clicked.connect(self.open_twin)
+        top.addWidget(self.btn_twin)
+        self.twin_status = QLabel("等待实时模型")
+        top.addWidget(self.twin_status)
         outer.addLayout(top)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs, 1)
+        motion_page, tuning_page, diagnostics_page = QWidget(), QWidget(), QWidget()
+        motion, tuning, diagnostics = QVBoxLayout(motion_page), QVBoxLayout(tuning_page), QVBoxLayout(diagnostics_page)
+        self.tabs.addTab(motion_page, "运动与曲线")
+        self.tabs.addTab(tuning_page, "参数设置")
+        self.tabs.addTab(diagnostics_page, "记录与诊断")
+        self.tabs.currentChanged.connect(lambda _index: self.stop_motion())
 
-        steering = QHBoxLayout()
-        self.turn_enable = QCheckBox("启用遥控（前后/转向）")
-        self.turn_enable.toggled.connect(lambda checked: self.stop_motion() if not checked else None)
+        drive_group = QGroupBox("定距移动")
+        drive = QGridLayout(drive_group)
+        self.turn_enable = QCheckBox("启用遥控")
+        self.turn_enable.toggled.connect(self._remote_toggle)
         self.turn_enable.setEnabled(False)
+        self.forward_strength = QDoubleSpinBox()
+        self.forward_strength.setDecimals(1)
+        self.forward_strength.setRange(0.5, 1000.0)
+        self.forward_strength.setSingleStep(0.5)
+        self.forward_strength.setValue(50.0)
+        self.forward_strength.setSuffix(" mm")
+        self.forward_strength.setToolTip("每次从当前位置移动指定距离；默认50mm，到位后保持终点。单次范围0.5～1000mm；速度由行走速度设置，速度PI连续生成目标倾角。需要SPEEDPI=1新版固件。")
+        self.forward_strength.setEnabled(False)
+        self.forward_button = QPushButton("前进指定距离")
+        self.backward_button = QPushButton("后退指定距离")
+        self.turn_stop = QPushButton("停止 / 驻车")
+        self.turn_stop.setStyleSheet("background:#c62828;color:white;font-weight:bold;")
+        self.turn_stop.clicked.connect(self.stop_motion)
+        self.drive_mode = QComboBox()
+        self.drive_mode.addItems(["定距移动", "速度跟随（按住）"])
+        self.travel_speed = QDoubleSpinBox()
+        self.travel_speed.setRange(1.0,100.0)
+        self.travel_speed.setValue(20.0)
+        self.travel_speed.setSuffix(" mm/s")
+        self.travel_speed.setToolTip("行走速度量程；车端以40显示mm/s²平滑起步和减速。")
+        self.drive_mode.currentIndexChanged.connect(self.on_drive_mode)
+        for button, direction in ((self.forward_button, 1), (self.backward_button, -1)):
+            button.clicked.connect(lambda _checked=False, d=direction: self.start_distance(d) if self.drive_mode.currentIndex()==0 else None)
+            button.pressed.connect(lambda d=direction: self.start_forward(d) if self.drive_mode.currentIndex()==1 else None)
+            button.released.connect(lambda: self.stop_forward() if self.drive_mode.currentIndex()==1 else None)
+        for button in (self.forward_button, self.turn_stop, self.backward_button):
+            button.setMinimumHeight(52)
+        drive.addWidget(self.turn_enable, 0, 0)
+        drive.addWidget(QLabel("单次距离"), 0, 1)
+        drive.addWidget(self.forward_strength, 0, 2)
+        drive.addWidget(self.drive_mode, 5, 0)
+        drive.addWidget(QLabel("行走速度"), 5, 1)
+        drive.addWidget(self.travel_speed, 5, 2)
+        drive.addWidget(self.forward_button, 1, 0)
+        drive.addWidget(self.turn_stop, 1, 1)
+        drive.addWidget(self.backward_button, 1, 2)
+        self.jog_apply_status = QLabel("等待连接与实时数据")
+        self.jog_apply_status.setWordWrap(True)
+        self.motion_mode_label = QLabel("车端模式：未确认")
+        self.motion_mode_label.setWordWrap(True)
+        self.turn_label = QLabel("点击执行；到位保持，停止或失焦取消")
+        self.turn_label.setWordWrap(True)
+        drive.addWidget(self.jog_apply_status, 2, 0, 1, 3)
+        drive.addWidget(self.motion_mode_label, 3, 0, 1, 3)
+        drive.addWidget(self.turn_label, 4, 0, 1, 3)
+        motion.addWidget(drive_group)
+
+        steering_group = QGroupBox("转向")
+        steering = QHBoxLayout(steering_group)
         self.turn_strength = QSpinBox()
         self.turn_strength.setRange(5, 300)
         self.turn_strength.setValue(150)
-        self.turn_strength.setSuffix(" Hz 差速")
-        self.turn_reverse = QCheckBox("转向反向")
-        self.turn_left = QPushButton("按住左转")
-        self.turn_right = QPushButton("按住右转")
-        self.turn_stop = QPushButton("停止运动（平滑回正）")
+        self.turn_strength.setSuffix(" Hz")
+        self.turn_left, self.turn_right = QPushButton("按住左转"), QPushButton("按住右转")
         for button, direction in ((self.turn_left, -1), (self.turn_right, 1)):
             button.pressed.connect(lambda d=direction: self.start_turn(d))
             button.released.connect(self.stop_turn)
-        self.turn_stop.clicked.connect(self.stop_motion)
-        self.turn_label = QLabel("转向未启用；首次架空确认方向")
-        for w in (self.turn_enable, self.turn_strength, self.turn_reverse,
-                  self.turn_left, self.turn_right, self.turn_stop, self.turn_label):
-            steering.addWidget(w)
-        outer.addLayout(steering)
-        driving = QHBoxLayout()
-        self.forward_strength = QDoubleSpinBox()
-        self.forward_strength.setDecimals(1)
-        self.forward_strength.setRange(0.5, 2.0)
-        self.forward_strength.setSingleStep(0.1)
-        self.forward_strength.setValue(2.0)
-        # 档位换算：车端速度目标 = 档位/2 × 10 counts/50ms，档位 2.0 即满速 10 counts/50ms
-        self.forward_strength.setSuffix(" 档（≈×4 counts/50ms）")
-        self.forward_strength.setToolTip("档位不是角度。车端把档位/2×8 counts/50ms 作为速度目标，"
-                                         "倾角由速度闭环生成并限制在 0.9° 以内。")
-        self.forward_strength.setEnabled(False)
-        self.forward_reverse = QCheckBox("前后反向")
-        self.forward_button = QPushButton("按住前进")
-        self.backward_button = QPushButton("按住后退")
-        for button, direction in ((self.forward_button, 1), (self.backward_button, -1)):
-            button.setEnabled(False)
-            button.pressed.connect(lambda d=direction: self.start_forward(d))
-            button.released.connect(self.stop_forward)
-        for w in (QLabel("前后速度"), self.forward_strength, self.forward_reverse,
-                  self.forward_button, self.backward_button):
-            driving.addWidget(w)
-        driving.addWidget(QLabel("按住给速度指令；车端闭环生成倾角≤1°，松开按加速度回零"))
-        self.motion_mode_label = QLabel("车端模式：未确认")
-        driving.addWidget(self.motion_mode_label)
-        driving.addStretch()
-        outer.addLayout(driving)
-        self.jog_apply_status = QLabel("前后需速度闭环固件（MOTION=2）；等待车端确认")
-        self.jog_apply_status.setWordWrap(True)
-        outer.addWidget(self.jog_apply_status)
+        steering.addWidget(self.turn_left)
+        steering.addWidget(self.turn_right)
+        steering.addWidget(QLabel("转向强度"))
+        steering.addWidget(self.turn_strength)
+        steering.addStretch()
+        motion.addWidget(steering_group)
 
-        # ---- O 快速调整：紧贴运动控制区，不用滚到参数行也能改平衡目标角 ----
-        o_group = QGroupBox("O 快速调整")
+        actions = QHBoxLayout()
+        self.btn_all = QPushButton("下发全部待调参数")
+        self.btn_all.clicked.connect(self.send_all)
+        self.btn_capture = QPushButton("以当前位置驻车")
+        self.btn_capture.clicked.connect(self.capture_position)
+        self.btn_save = QPushButton("保存车端当前参数")
+        self.btn_save.clicked.connect(self.do_save)
+        self.btn_load = QPushButton("载入已保存参数")
+        self.btn_load.clicked.connect(self.do_load)
+        self.btn_def = QPushButton("恢复固件默认参数")
+        self.btn_def.clicked.connect(self.do_def)
+        self.save_state = QLabel("参数：未同步")
+        for widget in (self.btn_all, self.btn_capture, self.btn_save, self.btn_load, self.btn_def):
+            actions.addWidget(widget)
+        tuning.addLayout(actions)
+        tuning.addWidget(self.save_state)
+        self.scheme_label = QLabel(SCHEME1_BANNER)
+        self.scheme_note = QLabel(SCHEME1_BANNER_SUB)
+        self.scheme_note.setWordWrap(True)
+        tuning.addWidget(self.scheme_label)
+        tuning.addWidget(self.scheme_note)
+        directions = QHBoxLayout()
+        self.forward_reverse = QCheckBox("前后方向反转")
+        self.turn_reverse = QCheckBox("转向方向反转")
+        directions.addWidget(self.forward_reverse)
+        directions.addWidget(self.turn_reverse)
+        directions.addStretch()
+        tuning.addLayout(directions)
+        o_group = QGroupBox("平衡点微调")
         o_row = QHBoxLayout(o_group)
-        self.o_quick_label = QLabel("当前 O：--")
-        self.o_quick_label.setMinimumWidth(110)
-        self.o_quick_label.setStyleSheet("color:#1565c0; font-weight:bold;")
-        self.o_quick_label.setToolTip("与参数行 O 实时同步；下面的按钮改完也会回写参数行")
+        self.o_quick_label = QLabel("待调 O：--")
         o_row.addWidget(self.o_quick_label)
-        for label, delta in (("-0.5", -0.5), ("-0.1", -0.1), ("+0.1", 0.1), ("+0.5", 0.5)):
-            btn = QPushButton(label)
-            btn.setFixedWidth(50)
-            btn.clicked.connect(lambda _checked=False, d=delta: self.o_quick_delta(d))
-            o_row.addWidget(btn)
-        self.btn_o_set4 = QPushButton("设为 4.00")
-        self.btn_o_set4.clicked.connect(lambda: self.o_quick_apply(4.0))
-        o_row.addWidget(self.btn_o_set4)
-        o_row.addWidget(QLabel("指定"))
+        for label, delta in (("−0.1°", -0.1), ("+0.1°", 0.1)):
+            button = QPushButton(label)
+            button.clicked.connect(lambda _checked=False, d=delta: self.o_quick_delta(d))
+            o_row.addWidget(button)
         self.o_quick_spin = QDoubleSpinBox()
         self.o_quick_spin.setDecimals(2)
-        self.o_quick_spin.setSingleStep(0.01)
-        self.o_quick_spin.setRange(-10000.0, 10000.0)
-        self.o_quick_spin.setValue(4.00)
+        self.o_quick_spin.setRange(-10000, 10000)
+        self.o_quick_spin.setSingleStep(.01)
         o_row.addWidget(self.o_quick_spin)
-        self.btn_o_apply = QPushButton("应用")
+        self.btn_o_apply = QPushButton("应用 O")
         self.btn_o_apply.clicked.connect(lambda: self.o_quick_apply(None))
         o_row.addWidget(self.btn_o_apply)
-        o_row.addStretch()
-        outer.addWidget(o_group)
-
-        # 左右分栏：左列=参数+日志，右列=实时三线图
-        hsplit = QHBoxLayout()
-        outer.addLayout(hsplit)
-
-        left = QVBoxLayout()
+        tuning.addWidget(o_group)
         grid = QGridLayout()
         self.ctrl = {}
-        for row, (cmd, name, dflt, lo, hi, dec, unit, disp) in enumerate(PARAMS):
-            lab = QLabel(f"{cmd} {disp}")
-            lab.setToolTip(f"命令 {cmd} {name}  [{lo}~{hi}{unit}]")
-            box = QLineEdit(f"{dflt:.{dec}f}")
-            box.setFixedWidth(90)
-            box.editingFinished.connect(lambda cn=cmd: self.commit_box(cn))
-            sl = QSlider(Qt.Horizontal)
-            scale = 10 ** dec
-            sl.setRange(int(round(lo * scale)), int(round(hi * scale)))
-            sl.setValue(int(round(dflt * scale)))
-            sl.setSingleStep(1)
-            sl.sliderReleased.connect(lambda cn=cmd: self.commit_slider(cn))
-            sl.valueChanged.connect(lambda v, cn=cmd: self.preview(cn, v))
-            cmt = QLabel("")
-            cmt.setStyleSheet("color:gray;")
-            car = QLabel("车端: --")
-            car.setMinimumWidth(125)
-            car.setStyleSheet("color:#1565c0;")
-            grid.addWidget(lab, row, 0)
-            grid.addWidget(box, row, 1)
-            grid.addWidget(sl, row, 2)
-            grid.addWidget(car, row, 3)
-            grid.addWidget(cmt, row, 4)
-            self.ctrl[cmd] = {"box": box, "sl": sl, "dec": dec,
-                              "lo": lo, "hi": hi, "cmt": cmt, "car": car,
-                              "scale": scale, "dflt": dflt}
+        spec_by_cmd = dict({p[0]: p for p in PARAMS}, **{p[0]: p for p in RAM_CMDS})
+        ram_cmds = {p[0] for p in RAM_CMDS}
+        row = 0
+        # hybrid 适配：按 PARAM_GROUPS 分组显示；④ 是 hybrid 不参与控制的参数，灰显并标注，
+        # 但仍保留输入框/滑块/发送能力（切回 scheme 0 时照常可用）。
+        for group_title, group_cmds in PARAM_GROUPS:
+            header = QLabel(group_title)
+            header.setStyleSheet("color:#37474f; font-weight:bold; padding-top:6px;")
+            grid.addWidget(header, row, 0, 1, 6)
+            row += 1
+            for cmd in group_cmds:
+                cn, name, dflt, lo, hi, dec, unit, disp = spec_by_cmd[cmd]
+                invalid = cmd in SCHEME1_INVALID
+                ram_only = cmd in ram_cmds
+                lab = QLabel(f"{cmd} {disp}" + (f" [{unit}]" if unit else ""))
+                lab.setWordWrap(True)
+                lab.setMaximumWidth(300)
+                lab.setToolTip(f"命令 {cmd} {name}  [{lo}~{hi}{unit}]" + (
+                    "  · hybrid 下不参与控制；保留发送能力以兼容 scheme 0" if invalid else
+                    ("  · 两字母 RAM-only 命令：不随 ? 回显、不写 flash/CSV" if ram_only else "")))
+                if invalid:
+                    lab.setStyleSheet("color:#9e9e9e;")
+                box = QLineEdit(f"{dflt:.{dec}f}")
+                box.setFixedWidth(90)
+                if invalid:
+                    box.setStyleSheet("color:#9e9e9e;")
+                box.editingFinished.connect(lambda cn=cmd: self.commit_box(cn))
+                sl = QSlider(Qt.Horizontal)
+                scale = 10 ** dec
+                sl.setRange(int(round(lo * scale)), int(round(hi * scale)))
+                sl.setValue(int(round(dflt * scale)))
+                sl.setSingleStep(1)
+                sl.sliderReleased.connect(lambda cn=cmd: self.commit_slider(cn))
+                sl.valueChanged.connect(lambda v, cn=cmd: self.preview(cn, v))
+                cmt = QLabel("")
+                cmt.setStyleSheet("color:gray;")
+                car = QLabel("车端: --（RAM）" if ram_only else "车端: --")
+                car.setMinimumWidth(125)
+                car.setStyleSheet("color:#1565c0;")
+                grid.addWidget(lab, row, 0)
+                grid.addWidget(box, row, 1)
+                grid.addWidget(sl, row, 2)
+                grid.addWidget(car, row, 3)
+                grid.addWidget(cmt, row, 4)
+                self.ctrl[cmd] = {"box": box, "sl": sl, "dec": dec,
+                                  "lo": lo, "hi": hi, "cmt": cmt, "car": car,
+                                  "scale": scale, "dflt": dflt, "ram_only": ram_only}
+                row += 1
+        grid.setColumnStretch(2, 1)
         # O 快速调整的同步挂在这里：参数行是本方法后半段才建的，
         # 控件组先建好放在运动区下方，信号等 self.ctrl 齐了再接。
         self.ctrl["O"]["box"].textChanged.connect(self._sync_o_quick)
@@ -535,7 +634,17 @@ class TunePanel(QWidget):
         params_scroll.setFrameShape(QFrame.NoFrame)
         params_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         params_scroll.setWidget(params_widget)
-        left.addWidget(params_scroll, 1)
+        tuning.addWidget(params_scroll, 1)
+
+        # ---- 预设按钮（hybrid 适配）：只发已有文本命令，末尾自动 ? 回读 ----
+        preset_group = QGroupBox("预设（点一下 = 顺序下发文本命令，末尾自动 ? 回读）")
+        preset_row = QGridLayout(preset_group)
+        for preset_index, (preset_name, preset_items) in enumerate(PRESETS):
+            btn = QPushButton(preset_name)
+            btn.setToolTip("发送：" + " ".join(f"{c} {v:g}" for c, v in preset_items) + " ，然后发 ? 回读")
+            btn.clicked.connect(lambda _checked=False, pn=preset_name: self.apply_preset(pn))
+            preset_row.addWidget(btn, preset_index // 3, preset_index % 3)
+        tuning.addWidget(preset_group)
 
         # 批量文本参数：允许直接粘贴
         # P=850 D=10 O=-0.05 ... 或每行一个“P 850”。
@@ -544,26 +653,29 @@ class TunePanel(QWidget):
         self.batch_input = QTextEdit()
         self.batch_input.setAcceptRichText(False)
         self.batch_input.setPlaceholderText(
-            "例如：P=850 D=10 O=-0.05 K=0.02 Q=1 H=600 X=0.01 Y=4 M=5"
+            "例如：P=50 D=5 K=6 S=4 X=1 Y=50 M=0.1"
         )
         self.batch_input.setMaximumHeight(72)
         self.btn_parse_batch = QPushButton("解析到输入框")
         self.btn_parse_batch.clicked.connect(self.apply_pasted_params)
         batch_layout.addWidget(self.batch_input, 1)
         batch_layout.addWidget(self.btn_parse_batch)
-        left.addWidget(batch_group)
+        tuning.addWidget(batch_group)
 
-        lg = QGroupBox("设备回显 / 遥测")
-        lv = QVBoxLayout(lg)
+        record_row = QHBoxLayout()
+        self.record_status = QLabel("录制：准备中")
+        self.btn_new_record = QPushButton("开始新录制")
+        self.btn_new_record.clicked.connect(self.start_new_recording)
+        self.btn_stop_record = QPushButton("停止录制")
+        self.btn_stop_record.clicked.connect(self.stop_recording)
+        record_row.addWidget(self.record_status, 1)
+        record_row.addWidget(self.btn_new_record)
+        record_row.addWidget(self.btn_stop_record)
+        diagnostics.addLayout(record_row)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setLineWrapMode(QTextEdit.NoWrap)
-        self.log.setMinimumHeight(110)
-        self.log.setMaximumHeight(260)
-        lv.addWidget(self.log)
-        left.addWidget(lg, 0)
-        hsplit.addLayout(left, 0)
-
+        diagnostics.addWidget(self.log, 1)
         # 右侧：三线叠加图（图占满右列，不被参数压扁）
         if _MPL_OK:
             from PyQt5.QtCore import QTimer
@@ -582,6 +694,11 @@ class TunePanel(QWidget):
                 self.win_combo.setCurrentIndex(idx)
             self.win_combo.currentIndexChanged.connect(self.on_win_change)
             winrow.addWidget(self.win_combo)
+            self.plot_mode = QComboBox()
+            self.plot_mode.addItem("位置：目标 / 实际")
+            self.plot_mode.addItem("姿态与传感器")
+            self.plot_mode.currentIndexChanged.connect(self.on_plot_mode)
+            winrow.addWidget(self.plot_mode)
             winrow.addStretch()
             right.addLayout(winrow)
 
@@ -609,20 +726,21 @@ class TunePanel(QWidget):
             self._hover_annot.figure.canvas.mpl_connect(
                 "motion_notify_event", self.on_plot_hover)
             right.addWidget(self.canvas, 1)
-            hsplit.addLayout(right, 1)
+            motion.addLayout(right, 1)
             self.ax.set_ylabel("角度 °")
             self.ax.legend(loc="lower left", fontsize=8)
             self.ax.grid(True, alpha=.3)
             self.ax.set_title("目标角 vs 滤波后 vs 直接测 vs 陀螺积分（滑动窗口）")
+            self.on_plot_mode(0)
             self._plot_timer = QTimer()
             self._plot_timer.timeout.connect(self.refresh_plot)
             self._plot_timer.start(100)
         else:
-            hsplit.addWidget(QLabel("(未安装 matplotlib，实时图禁用)"))
+            motion.addWidget(QLabel("(未安装 matplotlib，实时图禁用)"))
 
         scr = QApplication.primaryScreen().availableGeometry()
-        self.resize(min(1500, scr.width() - 60), min(950, scr.height() - 80))
-        self.setMinimumSize(980, 620)
+        self.resize(min(1200, scr.width() - 60), min(850, scr.height() - 80))
+        self.setMinimumSize(900, 620)
 
     # ---------- CSV ----------
     def open_csv(self):
@@ -636,6 +754,10 @@ class TunePanel(QWidget):
             self.fast_f = open(self.fast_path, "x", newline="", encoding="utf-8")
             self.fast_f.write(",".join(FAST_HEADERS) + "\n")
             self.fast_f.flush()
+            self.imu_path = os.path.splitext(self.csv_path)[0] + ".imu.csv"
+            self.imu_f = open(self.imu_path, "x", newline="", encoding="utf-8")
+            self.imu_f.write(",".join(IMU_HEADERS)+"\n")
+            self.imu_f.flush()
             self.csv_w = csv.writer(self.csv_f)
             self.csv_w.writerow(CSV_HEADERS)
             self.csv_f.flush()
@@ -731,6 +853,14 @@ class TunePanel(QWidget):
             pass
         self.fast_f = None
 
+        try:
+            if self.imu_f:
+                self.imu_f.flush()
+                self.imu_f.close()
+        except Exception:
+            pass
+        self.imu_f = None
+
     def close_csv(self):
         with self.log_lock:
             self.csv_recording = False
@@ -767,6 +897,26 @@ class TunePanel(QWidget):
         self._plot_gyro.append(gyi)
 
     def refresh_plot(self):
+        if _MPL_OK and self.plot_mode.currentIndex() == 0:
+            if not self._position_t:
+                return
+            xmax = self._position_t[-1]
+            samples = [(t,p) for t,p in zip(self._position_t,self._position_actual)
+                       if t >= xmax-self._plot_window_s]
+            if not samples:
+                return
+            ts, actual = zip(*samples)
+            reference = [(t,p) for t,p in zip(self._position_target_t,self._position_target)
+                         if t >= xmax-self._plot_window_s]
+            self.line_pitch.set_data(ts, actual)
+            self.line_target.set_data([x[0] for x in reference], [x[1] for x in reference])
+            values = list(actual) + [x[1] for x in reference]
+            low, high = min(values), max(values)
+            pad = max(1.0, (high-low)*.15)
+            self.ax.set_ylim(low-pad,high+pad)
+            self.ax.set_xlim(xmax-self._plot_window_s,xmax)
+            self.canvas.draw_idle()
+            return
         if not _MPL_OK or not self._plot_t:
             return
         t = list(self._plot_t)
@@ -806,9 +956,28 @@ class TunePanel(QWidget):
         if data is not None:
             self._plot_window_s = float(data)
 
+    def on_plot_mode(self, index):
+        position = index == 0
+        self.line_target.set_label(("命令终点" if self.drive_mode.currentIndex()==0 else "驻车参考")
+                                   if position else "target 目标角")
+        self.line_pitch.set_label("实际位置" if position else "pitch 滤波后")
+        self.line_raw.set_visible(not position)
+        self.line_gyro.set_visible(not position)
+        self.line_target.set_data([], [])
+        self.line_pitch.set_data([], [])
+        self.ax.set_ylabel("位置 mm" if position else "角度 °")
+        self.ax.set_title("定距目标与实际位置" if position else "目标角与姿态传感器")
+        lines = [self.line_target,self.line_pitch] if position else [self.line_target,self.line_pitch,self.line_raw,self.line_gyro]
+        self.ax.legend(handles=lines,loc="lower left",fontsize=8)
+        self._hover_annot.set_visible(False)
+        self._hover_annot2.set_visible(False)
+        self.refresh_plot()
+
     def on_plot_hover(self, event):
         """鼠标悬停：显示采样点的 y 值。右侧数据(滤波/陀螺)显示在右上，左侧数据(目标/直接测)显示在左上，各成一行。"""
         try:
+            if self.plot_mode.currentIndex() == 0:
+                return
             if event.inaxes is not self.ax or not self._plot_t:
                 for a in (self._hover_annot, self._hover_annot2):
                     if a.get_visible():
@@ -841,11 +1010,15 @@ class TunePanel(QWidget):
     def on_msg(self, s):
         self.status.setText(s)
         if ("已连接" in s and "✓" in s) or ("自动重连成功" in s):
+            if getattr(self, "_twin", None):
+                self._twin.new_session()
             self.stop_motion()
             self.turn_enable.setChecked(False)
             self.turn_enable.setEnabled(False)
             self._turn_supported = False
-            self._move_supported = False
+            self._move_supported = self._distance_supported = False
+            self._fixed_goal_supported = False
+            self._distance_synced = False
             self.forward_button.setEnabled(False)
             self.backward_button.setEnabled(False)
             self.motion_mode_label.setText("车端模式：重新确认中")
@@ -853,7 +1026,7 @@ class TunePanel(QWidget):
             self._manual_requested = self._manual_applied = self._manual_rate = 0.0
             self._manual_resume = 1.0
             self._refresh_motion_controls()
-            self._par_seen = False
+            self._pid_compatible = False; self._par_seen = False
             self._par_retries = 0
             self.run_coro(self.ble.send("?"), "查询固件转向能力")
             self._schedule_par_retry()
@@ -890,6 +1063,11 @@ class TunePanel(QWidget):
         self._plot_raw.clear()
         self._plot_gyro.clear()
         self._plot_target.clear()
+        self._position_t.clear()
+        self._position_actual.clear()
+        self._position_target.clear()
+        self._position_target_t.clear()
+        self._position_target_mm = None
         self._gyro_angle = 0.0
         self._gyro_prev_ms = None
         # 同一 CSV 文件里分段：在新会话行之前写一行注释做分界，便于事后区分
@@ -914,13 +1092,32 @@ class TunePanel(QWidget):
         s = s.strip("\r\n")
         if not s:
             return
+        if s.startswith("I,"):
+            parts=s.split(",")
+            if len(parts)==len(IMU_HEADERS)+1 and all(x.isdigit() for x in parts[1:]):
+                with self.log_lock:
+                    if self.csv_recording and self.imu_f:
+                        try:
+                            self.imu_f.write(s[2:]+"\n")
+                            self.imu_f.flush()
+                        except Exception as exc:
+                            self.csv_recording=False
+                            self.csv_error=str(exc)
+                            self._close_csv_locked()
+                            self.update_record_status()
+            return
         # 10Hz 调试帧：只落盘，不进主 CSV/绘图
         if s.startswith("G,"):
             self._last_telemetry = time.monotonic()
             parts = s.split(",")
             if len(parts) >= 9:
                 try:
+                    self._car_position_mm = int(parts[2]) / 1080.0
+                    self._position_t.append(int(parts[1])/1000.0)
+                    self._position_actual.append(self._car_position_mm)
                     self._car_rx_bytes = int(parts[8])
+                    self._car_speed = int(parts[3]) / 1000.0
+                    self._car_lean = int(parts[5]) / 100.0 - self.car_param_val.get("O", 0.0)
                 except ValueError:
                     pass
             if self.fast_f:
@@ -929,37 +1126,41 @@ class TunePanel(QWidget):
                     self.fast_f.flush()
                 except Exception:
                     pass
+            self._refresh_motion_controls()
             return
         # 解析固件 "?" 回显：PAR: P=900.00 D=9.0 O=-2.00 ... -> 同步到面板初值
         if s.startswith("PAR:"):
             self._par_seen = True
             caps = s.split()
-            self._turn_supported = "TURN=1" in caps or "TURN=2" in caps
-            self._motion_closed_loop = "MOTION=2" in caps
-            # 前后只在速度闭环固件上启用：旧 MOVE=5 是开环死倾角，接口值含义不同，不能复用。
-            self._move_supported = self._motion_closed_loop
+            self._pid_compatible = "CTRL=PID_STEP" in caps and "PROFILE=9" in caps
+            self._turn_supported = self._pid_compatible and ("TURN=1" in caps or "TURN=2" in caps)
+            self._motion_closed_loop = "MOTION=3" in caps
+            # 主界面前后使用 SP；旧 ^ 档位通路不再复用。
+            self._distance_supported = self._pid_compatible and "DIST=1" in caps and "SPEEDPI=1" in caps and "SPEEDRAMP=1" in caps and "MAXDIST=1000" in caps
+            self._fixed_goal_supported = "FIXGOAL=1" in caps
+            self._move_supported = self._distance_supported
+            if self._distance_supported and self._distance_status == "等待定距固件回显":
+                self._distance_status = "就绪，点击执行指定距离"
             # 固件版本标记（FW=yyyyMMdd）：用于一眼确认"面板与固件是否同一版"
             fw = next((c.split("=", 1)[1] for c in caps if c.startswith("FW=")), "")
             self._firmware_tag = fw or "未知"
+            # 方案号（可选）：当前固件 PAR 回显不带 SCHEME=，没有就保留静态 scheme 1 标签；
+            # 将来固件若回显 SCHEME=n 会自动按真实方案显示（只读，不改协议）。
+            scheme_tag = next((c.split("=", 1)[1] for c in caps if c.startswith("SCHEME=")), "")
+            self._update_scheme_label(scheme_tag)
             # SAVED=1：车端 RAM 参数与 flash 记录一致；0：改过没存（橙色提示）
             saved = next((c.split("=", 1)[1] for c in caps if c.startswith("SAVED=")), "")
             self._update_saved_state(saved)
             fw_suffix = f" · FW={self._firmware_tag}"
-            if self._motion_closed_loop:
-                self.motion_mode_label.setText("车端：速度闭环前后就绪" + fw_suffix)
-            elif "MOVE=5" in caps:
-                self.motion_mode_label.setText("车端：旧开环倾角固件，前后已禁用" + fw_suffix
-                                               + "（需重烧 2026-11-06 之后的固件）")
-            else:
-                self.motion_mode_label.setText("前后需速度闭环固件（MOTION=2）；当前仅转向" + fw_suffix)
-            self.motion_mode_label.setStyleSheet(
-                "" if self._motion_closed_loop else "color:#c45100;")
+            self.motion_mode_label.setText(("速度PI动态倾角定距就绪 · 默认50mm · 到位保持" if self._move_supported
+                                                 else "需烧录速度PI动态倾角固件，前后按钮暂不可用") + fw_suffix)
+            self.motion_mode_label.setStyleSheet("" if self._move_supported else "color:#c45100;")
             self.turn_strength.setMaximum(300 if "TURN=2" in caps else 100)
             self.forward_strength.setEnabled(self._move_supported)
             self.forward_button.setEnabled(self._move_supported)
             self.backward_button.setEnabled(self._move_supported)
-            self.turn_enable.setEnabled(self._turn_supported)
-            if not self._turn_supported:
+            self.turn_enable.setEnabled(self._turn_supported or self._move_supported)
+            if not (self._turn_supported or self._move_supported):
                 self.turn_enable.setChecked(False)
             if not self._move_supported:
                 self._forward_value = 0
@@ -968,6 +1169,13 @@ class TunePanel(QWidget):
             self.apply_param_echo(s)
             self._refresh_motion_controls()
             return
+        jog_reply = re.fullmatch(r"JOG (\d+) ([01]) (\d+)", s)
+        if jog_reply:
+            self._update_distance_state(*(int(v) for v in jog_reply.groups()))
+            self._refresh_motion_controls()
+        if s.startswith("ERR:") and self._distance_pending:
+            self.stop_motion()
+            self._distance_status = "定距请求被拒绝：" + s[4:]
         ack = re.fullmatch(r"([A-Za-z])=([-+]?[0-9]*\.?[0-9]+)\s+OK", s)
         if ack:
             cn = ack.group(1).upper()
@@ -989,6 +1197,25 @@ class TunePanel(QWidget):
                                     -float(self.car_param_val.get("O",0.0)))
                     self._car_speed=int(tail[TELEM_COLS.index("speed1000")+1])/1000.0
             except (ValueError,IndexError):
+                pass
+            try:
+                fields = dict(zip(TELEM_COLS, tail[1:]))
+                sequence = int(fields["jogSequence"])
+                if not self._distance_synced:
+                    self._distance_id = ((sequence + 1) & 0xffffffff) if self._distance_cancel else sequence
+                    self._distance_synced = True
+                self._update_distance_state(sequence, int(fields["jogActive"]), int(fields["jogReason"]))
+                self._car_position_mm = int(fields["pos100"]) / 1080.0
+                # Distance mode shows the commanded endpoint, even after timeout/cancel.
+                # The controller's moving reference remains separately available in CSV.
+                goal_field = "jogGoal100" if self.drive_mode.currentIndex()==0 and sequence>0 else "jogTarget100"
+                self._position_target_mm = int(fields[goal_field])/1080.0
+                self._position_target_t.append(int(fields["ms"])/1000.0)
+                self._position_target.append(self._position_target_mm)
+                if sequence == self._distance_id and self._distance_delta:
+                    self._distance_goal_mm = int(fields["jogGoal100"]) / 1080.0
+                    self._distance_origin_mm = self._distance_goal_mm - self._distance_delta / 10.8
+            except (ValueError, KeyError):
                 pass
             show = ("遥测 " + tail[1] + "ms pitch=" + (tail[2] if len(tail) > 2 else "?")
                     + " P/D=" + (tail[5] if len(tail) > 5 else "?") + "/" + (tail[6] if len(tail) > 6 else "?")
@@ -1017,6 +1244,19 @@ class TunePanel(QWidget):
                 continue
             self.car_param_val[cn] = v
             info = self.ctrl[cn]
+            info["car"].setText(f"车端: {v:.{info['dec']}f}")
+            found += 1
+        # 两字母 RAM-only 项（PAR 行末尾的 SP=/MS=）单独解析，单字母正则不会命中。
+        for m in re.finditer(r"(?<![A-Z])(MS|SP)=([-+]?[0-9]*\.?[0-9]+)", body):
+            cn, vstr = m.group(1), m.group(2)
+            info = self.ctrl.get(cn)
+            if info is None:
+                continue
+            try:
+                v = float(vstr)
+            except ValueError:
+                continue
+            self.car_param_val[cn] = v
             info["car"].setText(f"车端: {v:.{info['dec']}f}")
             found += 1
         if found:
@@ -1049,6 +1289,8 @@ class TunePanel(QWidget):
 
     async def _persist_sequence(self, command, label):
         """整词命令 -> 等车端写完 flash -> 再问一次 ?，用 SAVED= 刷新提示。"""
+        if not self._require_pid_profile():
+            return
         if not await self.ble.send(command):
             self.status.setText(f"{label}下发失败")
             return
@@ -1095,6 +1337,8 @@ class TunePanel(QWidget):
         self.send_code(cn)
 
     def send_code(self, cn):
+        if not self._require_pid_profile():
+            return
         info = self.ctrl[cn]
         v = float(info["box"].text())
         self.param_val[cn] = v
@@ -1103,6 +1347,8 @@ class TunePanel(QWidget):
         self.run_coro(self.ble.send(cmd), cmd)
 
     def send_all(self):
+        if not self._require_pid_profile():
+            return
         commands = []
         for cn, *_ in PARAMS:
             info = self.ctrl[cn]
@@ -1136,6 +1382,70 @@ class TunePanel(QWidget):
         self.status.setText(f"正在顺序下发 {len(commands)} 项…")
         self.run_coro(send_sequence(), "顺序下发全部")
 
+    # ---------- hybrid 预设 ----------
+    def apply_preset(self, preset_name):
+        """预设按钮：把值写进输入框/滑块，再按顺序发已有文本命令，最后发 ? 回读。"""
+        if not self._require_pid_profile():
+            return
+        items = dict(PRESETS).get(preset_name)
+        if not items:
+            return
+        commands = []
+        for cmd, value in items:
+            info = self.ctrl.get(cmd)
+            if info is None:
+                continue
+            value = float(value)
+            value = max(info["lo"], min(info["hi"], value))
+            info["box"].setText(f"{value:.{info['dec']}f}")
+            info["sl"].blockSignals(True)
+            info["sl"].setValue(int(round(value * info["scale"])))
+            info["sl"].blockSignals(False)
+            self.param_val[cmd] = value
+            command = f"{cmd} {value:.{info['dec']}f}"
+            info["cmt"].setText(f"预设待发 {command}")
+            commands.append((cmd, command))
+        if not commands:
+            return
+        text = " · ".join(c for _, c in commands)
+        self.status.setText(f"预设「{preset_name}」下发中：{text}")
+        self.log.append(f"预设「{preset_name}」：{text} → ? 回读")
+
+        async def send_sequence():
+            for cmd, command in commands:
+                if not await self.ble.send(command):
+                    self.bridge.msg.emit(f"预设「{preset_name}」下发失败：{command}")
+                    return
+                await asyncio.sleep(0.10)
+            await self.ble.send("?")
+            self.bridge.msg.emit(
+                f"预设「{preset_name}」已顺序下发 {len(commands)} 项并请求回读 ? ✓")
+
+        self.run_coro(send_sequence(), f"预设 {preset_name}")
+
+    def _update_scheme_label(self, scheme_tag):
+        """方案标识：固件 PAR 带 SCHEME=n 时按真实方案显示；不带则保留静态 hybrid 标签。
+        只读回显、不改协议（面板→车仍然只发文本命令）。"""
+        names = {
+            "0": ("cascade 基线（scheme 0）", "color:#00695c; font-weight:bold;"),
+            "1": ("WSC 角度环 + 编码器速度/位置环（hybrid）", "color:#6a1b9a; font-weight:bold;"),
+            "2": ("LQR（scheme 2）", "color:#00695c; font-weight:bold;"),
+        }
+        if scheme_tag not in names:
+            return
+        name, style = names[scheme_tag]
+        text = f"控制方案：{name}（固件回显 SCHEME={scheme_tag}）"
+        if scheme_tag == "1":
+            text += " — P/D→角度环，K/I/N/X/Y/M/J/E/W/F/G→cascade 均生效"
+        self.scheme_label.setText(text)
+        self.scheme_label.setStyleSheet(style)
+
+    def _require_pid_profile(self):
+        if getattr(self, "_pid_compatible", False):
+            return True
+        self.status.setText("等待 PID_STEP / PROFILE=9 回显；当前固件参数单位不匹配，未下发")
+        return False
+
     # ---------- O 快速调整 ----------
     def _sync_o_quick(self, *_a):
         """参数行 O 的任何变化（手输/滑块/批量/快速按钮）都同步到只读标签。"""
@@ -1144,7 +1454,7 @@ class TunePanel(QWidget):
         except (KeyError, ValueError):
             self.o_quick_label.setText("当前 O：--")
             return
-        self.o_quick_label.setText(f"当前 O：{v:.2f}°")
+        self.o_quick_label.setText(f"待调 O：{v:.2f}°")
 
     def o_quick_delta(self, delta):
         try:
@@ -1154,7 +1464,8 @@ class TunePanel(QWidget):
         self.o_quick_apply(base + delta)
 
     def o_quick_apply(self, target):
-        """按钮/微调框统一入口：先回写参数行，再走「^ 0,0 → O <v>」。"""
+        """应用平衡点之前先撤销运动。"""
+        self.stop_motion()
         info = self.ctrl["O"]
         if target is None:
             target = self.o_quick_spin.value()
@@ -1176,7 +1487,8 @@ class TunePanel(QWidget):
         self.run_coro(self._o_quick_sequence(target), f"O {target:.2f}")
 
     async def _o_quick_sequence(self, target):
-        # 硬件门控：改 O 之前必须先发 ^ 0,0，否则车端静默丢弃 O 命令
+        await self.ble.send("SP 0")
+        # 兼容旧手动控制的归零门控。
         if not await self.ble.send("^ 0,0"):
             self.status.setText("O 调整失败：^ 0,0 未送达")
             return
@@ -1188,6 +1500,8 @@ class TunePanel(QWidget):
 
     def capture_position(self):
         """让固件把当前编码器位置设为新的回位目标。"""
+        self._distance_delta = 0.0
+        self._distance_origin_mm = self._distance_goal_mm = None
         self.run_coro(self.ble.send("C 1"), "设置当前位置为回位点")
         self.status.setText("已请求把当前位置设为回位点")
 
@@ -1257,79 +1571,178 @@ class TunePanel(QWidget):
                 and time.monotonic()-self._last_telemetry < 1.5):
             self.turn_label.setText("需启用转向并保持实时遥测")
             return
+        if self._distance_pending or self._distance_active: self.stop_motion()
         if self.turn_reverse.isChecked(): direction = -direction
         self._turn_value = direction*self.turn_strength.value()
         self.turn_label.setText(f"请求差速 {self._turn_value:+d} Hz；松手回零")
         self.turn_tick()
 
     def _forward_ready(self):
-        return (self._move_supported and bool(self.ble.client and self.ble.client.is_connected)
-                and time.monotonic()-self._last_telemetry<1.5)
+        return (self._distance_supported and self._distance_synced and (self.drive_mode.currentIndex()==1 or self.car_param_val.get("X", 0) > .0001)
+                and bool(self.ble.client and self.ble.client.is_connected)
+                and time.monotonic()-self._last_telemetry < 1.5)
+
+    def _remote_toggle(self, checked):
+        if not checked:
+            self.stop_motion()
+        self._refresh_motion_controls()
 
     def _refresh_motion_controls(self):
-        ready=self._forward_ready()
-        self.forward_button.setEnabled(ready)
-        self.backward_button.setEnabled(ready)
-        self.forward_strength.setEnabled(self._move_supported)
-        if not self._move_supported:
-            text="前后需速度闭环固件（MOTION=2）；旧开环倾角版本不启用"
-        elif not ready:
-            text="等待连接与实时遥测；前后请求会撤销"
+        moving = self._distance_pending or self._distance_active or self._distance_cancel
+        ready = self._forward_ready() and self.turn_enable.isChecked()
+        self.forward_button.setEnabled(ready and not moving)
+        self.backward_button.setEnabled(ready and not moving)
+        self.forward_strength.setEnabled(self._distance_supported and not moving and self.drive_mode.currentIndex()==0)
+        self.drive_mode.setEnabled(self._distance_supported and not moving and not self._forward_value)
+        self.travel_speed.setEnabled(self._distance_supported and not moving and not self._forward_value)
+        turn_ready = (self._turn_supported and self.turn_enable.isChecked()
+                      and bool(self.ble.client and self.ble.client.is_connected)
+                      and time.monotonic()-self._last_telemetry < 1.5)
+        self.turn_left.setEnabled(turn_ready)
+        self.turn_right.setEnabled(turn_ready)
+        if not self._distance_supported:
+            text = "等待平滑速度固件回显（SPEEDRAMP=1，最大1000mm）"
+        elif not self._forward_ready():
+            text = "需实时遥测；定距模式还需位置环开启（X>0）"
         else:
-            gear=self.forward_strength.value()
-            text=(f"速度档 {gear:.1f}（≈{gear*4:.1f} counts/50ms）· 实测速度 {self._car_speed:.1f}"
-                  f" · 车端倾角 {self._car_lean:+.2f}°（上限0.9°）· 速度环恢复 {self._manual_resume:.0%}")
+            text = self._distance_status
+            if self._distance_origin_mm is not None and self._distance_delta:
+                direction = 1 if self._distance_delta > 0 else -1
+                moved = direction * (self._car_position_mm - self._distance_origin_mm)
+                text += f" · 已走 {moved:.1f} / {abs(self._distance_delta)/10.8:.1f} mm"
+                if self._distance_goal_mm is not None:
+                    text += f" · 终点 {self._distance_goal_mm:.1f}mm"
+            text += f" · 速度量程{self.travel_speed.value():g}mm/s · 请求缓变 · 速度PI调倾角 · 位置保持开启 · 倾角偏置 {self._car_lean:+.2f}°"
         self.jog_apply_status.setText(text)
-        self.jog_apply_status.setStyleSheet("color:#1565c0;" if ready else "color:#c45100;")
+        self.jog_apply_status.setStyleSheet("color:#1565c0;" if ready else "color:#616161;")
+
+    def start_distance(self, direction):
+        if not (self.turn_enable.isChecked() and self._forward_ready()):
+            return
+        if self._distance_pending or self._distance_active or self._distance_cancel:
+            return
+        if self.forward_reverse.isChecked():
+            direction = -direction
+        self._speed_limit_sent = None
+        self._distance_id = (self._distance_id + 1) & 0xffffffff
+        self._distance_delta = -direction * self.forward_strength.value() * 10.8
+        self._distance_pending = True
+        self._distance_sent_at = time.monotonic()
+        self._distance_origin_mm = self._distance_goal_mm = None
+        self._distance_status = "等待车端接受定距请求"
+        self._forward_value = self._turn_value = 0
+        self.turn_label.setText("执行后保持终点；停止、失焦或切换页签可取消")
+        self.turn_tick(force=True)
+
+    def _update_distance_state(self, sequence, active, reason):
+        if sequence != self._distance_id:
+            if not (self._distance_pending or self._distance_active or self._distance_cancel):
+                self._distance_id = sequence
+            return
+        if active:
+            if not self._distance_cancel:
+                self._distance_pending = False
+                self._distance_active = True
+                self._distance_status = ("已超时，继续纠偏到原终点" if reason==7 and self._fixed_goal_supported
+                                         else "定距移动中")
+        elif self._distance_pending or self._distance_active or self._distance_cancel:
+            self._distance_pending = self._distance_active = self._distance_cancel = False
+            self._distance_status = {2:"平均位置已到位，保持终点", 3:"已停止，在当前位置驻车",
+                4:"通信超时，定距已取消",5:"编码器来源变化，定距已取消",
+                6:"姿态或控制条件异常，定距已取消",
+                7:("定距超时，位置环继续纠偏到原终点" if self._fixed_goal_supported
+                   else "定距超时，当前固件改为当前位置驻车")}.get(reason,"定距已结束")
+
+    def distance_command(self):
+        if self._distance_cancel:
+            return f"~ {self._distance_id},0"
+        if self._distance_pending:
+            return f"~ {self._distance_id},{self._distance_delta:.3f}"
+        if self._distance_active:
+            return f"& {self._distance_id}"
+        return None
+
+    def on_drive_mode(self, _index):
+        self.stop_motion()
+        velocity = self.drive_mode.currentIndex()==1
+        self.forward_button.setText("按住前进" if velocity else "前进指定距离")
+        self.backward_button.setText("按住后退" if velocity else "后退指定距离")
+        if _MPL_OK and hasattr(self,"plot_mode"):
+            self.on_plot_mode(self.plot_mode.currentIndex())
+        self._refresh_motion_controls()
 
     def start_forward(self, direction):
+        if self.drive_mode.currentIndex()==0:
+            self.start_distance(direction)
+            return
         if not (self.turn_enable.isChecked() and self._forward_ready()):
-            self.turn_label.setText("需启用遥控并保持速度闭环固件（MOTION=2）的实时遥测")
+            return
+        if self._distance_pending or self._distance_active or self._distance_cancel:
             return
         if self.forward_reverse.isChecked(): direction=-direction
-        self._forward_value=direction*self.forward_strength.value()
-        self.turn_label.setText(
-            f"速度档 {self._forward_value:+.1f}（≈{abs(self._forward_value)*4:.1f} counts/50ms）；松开回零")
+        self._speed_limit_sent=None
+        self._forward_value=direction*self.travel_speed.value()*.54
         self.turn_tick(force=True)
 
     def stop_forward(self):
-        self._forward_value=0
-        self._turn_zero_pending=True
-        self.turn_tick(force=True)
-        self.turn_label.setText("速度指令回零；倾角按速率释放后交回驻车")
+        self.stop_motion()
 
     def stop_motion(self):
-        self._forward_value=0
+        if self._distance_pending or self._distance_active:
+            self._distance_id = (self._distance_id + 1) & 0xffffffff
+            self._distance_pending = self._distance_active = False
+            self._distance_cancel = True
+            self._distance_status = "正在取消定距"
+        self._forward_value = 0
         self.stop_turn()
-        self.turn_label.setText("撤销两轴请求，速度指令回零，直立控制继续")
+        self.turn_label.setText("已撤销运动请求，平衡控制继续")
 
     def motion_command(self):
-        if self._move_supported:
-            return f"^ {self._turn_value:g},{self._forward_value:g}"
-        return f"V {self._turn_value}"
+        return f"SP {-self._forward_value:.3f}"
 
     def stop_turn(self):
         self._turn_zero_pending = True
         self._turn_value = 0
-        self.turn_label.setText("停止转向（直立控制继续）")
         self.turn_tick(force=True)
 
+    async def _send_motion(self):
+        # Send the selected range before a new nonzero request, never ahead of a stop.
+        if self._distance_pending or self._forward_value:
+            limit=self.travel_speed.value()*.54
+            if self._speed_limit_sent!=limit:
+                if not await self.ble.send(f"MS {limit:.3f}"): return
+                self._speed_limit_sent=limit
+        if self.distance_command():
+            await self.ble.send(self.distance_command)
+        elif self._move_supported:
+            await self.ble.send(self.motion_command)
+        if self._turn_supported:
+            await self.ble.send(lambda: f"V {self._turn_value:g}")
+
     def turn_tick(self, force=False):
-        self._refresh_motion_controls()
         connected = bool(self.ble.client and self.ble.client.is_connected)
         if not connected or time.monotonic()-self._last_telemetry >= 1.5:
-            if self._forward_value or self._turn_value: self.stop_motion()
-            self._turn_value = 0
-            self._forward_value = 0
+            if self._distance_pending or self._distance_active:
+                self._distance_id = (self._distance_id + 1) & 0xffffffff
+                self._distance_pending = self._distance_active = False
+                self._distance_cancel = True
+                self._distance_status = "遥测中断，取消定距"
+                self._turn_zero_pending = True
+            self._turn_value = self._forward_value = 0
             self.turn_enable.setChecked(False)
-        if not connected or not self.ble.loop or not self._turn_supported:
+        if self._distance_pending and time.monotonic()-self._distance_sent_at > 2.0:
+            self.stop_motion()
+            self._distance_status = "车端未确认定距请求，已取消"
+        self._refresh_motion_controls()
+        if not connected or not self.ble.loop or not (self._turn_supported or self._move_supported):
             return
-        if self._turn_future and not self._turn_future.done(): return
-        if not self._turn_value and not self._forward_value and not force and not self._turn_zero_pending: return
+        if self._turn_future and not self._turn_future.done():
+            return
+        moving = self._distance_pending or self._distance_active or self._distance_cancel
+        if not moving and not self._turn_value and not self._forward_value and not force and not self._turn_zero_pending:
+            return
         self._turn_zero_pending = False
-        # One in-flight write; no queue of old movement commands.
-        self._turn_future = asyncio.run_coroutine_threadsafe(
-            self.ble.send(self.motion_command), self.ble.loop)
+        self._turn_future = asyncio.run_coroutine_threadsafe(self._send_motion(), self.ble.loop)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.ApplicationDeactivate:
@@ -1337,9 +1750,18 @@ class TunePanel(QWidget):
             self.turn_enable.setChecked(False)
         return super().eventFilter(obj, event)
 
+    def open_twin(self):
+        if not self._twin.url:
+            self.twin_status.setText("实时模型未配置：twin.local.json")
+            return
+        import webbrowser
+        webbrowser.open(self._twin.url)
+
     def closeEvent(self, _e):
         self.stop_motion()
         self._turn_timer.stop()
+        self._twin_timer.stop()
+        self._twin.close()
         self.close_csv()
         super().closeEvent(_e)
 

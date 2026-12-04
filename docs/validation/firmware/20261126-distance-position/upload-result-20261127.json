@@ -1,0 +1,12 @@
+{
+  "date": "2026-11-27",
+  "environment": "wsc",
+  "result": "Programming Finished / Verified OK / Resetting Target",
+  "duration_s": 8.952,
+  "firmware_elf_sha256": "d54dcba28c5547c2f52b31e304ae1b211c981907b623cebd40872618c9a2ac8f",
+  "flash_bytes": 94720,
+  "ram_bytes": 8456,
+  "directional_movement_commands_sent": false,
+  "physical_motion_tested": false,
+  "runtime_parameters_read_back": false
+}

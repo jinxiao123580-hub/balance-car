@@ -19,22 +19,51 @@ ROS 版本：ROS 1 Melodic（catkin / rospy），**不是** ROS 2。
         |-- /tf (odom->base_link) geometry_msgs/TransformStamped (G 帧触发)
         `-- /balance_car/state    std_msgs/Float32MultiArray  (每个 D/G 帧触发)
 
-命令通路（R1 只加最小闭环）
----------------------------
-* ``/cmd_vel``（geometry_msgs/Twist）→ 取 ``linear.x`` → 限幅到 ``~max_sp``
-  → 取反成固件 ``SP`` 值 → 串口写 ``SP <v>\\n``。**SP>0=后退**，映射集中在
-  :mod:`balance_car_bridge.command`，节点内不手写符号。
-* **看门狗**：``~cmd_vel_timeout``（默认 0.5 s）内没收到 cmd_vel → 发一次 ``SP 0``。
-  （v0.3 固件自己也有 SP 链路 500ms 超时看护：``speedCmd != 0`` 且 500ms 无新 SP 会清零；
-  这里是主机侧的第二层，二者互补。）
-* 服务 ``~estop``（std_srvs/Trigger）→ **先发 ``ST``、再发 ``SP 0``（双保险）**。
-  ``ST`` 是 v0.3 固件（2026-11-25 commit ``8727178``）的整词急停：``speedCmd=0`` +
-  清运动积分 + 两路 STEP 立即停，下一拍直立 PD 重新接管（车原地站住，不断电）。
-  **旧固件**对 ``ST`` 只回 ``ERR:unknown cmd``（节点按 warning 记录，无害）并忽略，
-  随后的 ``SP 0`` 仍能把速度指令归零——所以新旧固件都安全。
+命令通路（命令接口层最小修正：默认只读 + 显式接管）
+----------------------------------------------------
+* **默认只读**：节点启动、串口连上/重连、存活期间，除只读查询 ``?`` 与安全
+  ``~stop`` 外**不发任何运动命令**（旧版 ``on_serial_connected`` 里的 ``SP 0`` 已移除）。
+* **显式接管**：``~takeover``（std_srvs/Trigger）或启动参数 ``~control_enabled:=true``
+  才允许 ``/cmd_vel`` 写串口；接管瞬间发一次 ``SP 0`` 并记日志。
+* ``/cmd_vel``（geometry_msgs/Twist）→ 取 ``linear.x`` → 限幅到有效 ``max_sp``
+  → 取反成固件 ``SP`` 值 → 串口写 ``SP <v>``。**SP>0=后退**，映射集中在
+  :mod:`balance_car_bridge.command`，节点内不手写符号；状态机在
+  :mod:`balance_car_bridge.arbitration`。
+* **释放**：``~release`` → 发一次 ``SP 0`` 后回到只读；``~roi_timeout_s``
+  （默认 5 s）内没有有效 cmd_vel → 自动释放。
+* **安全停止**：``~stop``（``~estop`` 保留为别名）→ **任何状态**都发 ``ST`` + ``SP 0``
+  并置为未接管。``ST`` 是 v0.3 固件整词急停（清速度指令/运动积分 + 停 STEP，不断电）；
+  旧固件回 ``ERR:unknown cmd``，随后的 ``SP 0`` 仍生效。
+* **串口重连不抢控制权**：只读重连只发 ``?`` 查询；已接管重连重发一次 ``SP 0``
+  并保持接管（车端可能已复位），日志写明“重连后重新归零”。
+* **上游断流撤销**：``~cmd_vel_timeout``（默认 0.5 s）内没有 cmd_vel → 发一次 ``SP 0``
+  并停止心跳（绝不靠心跳维持旧速度）。
+* **SP 心跳**：``~sp_heartbeat_s`` 默认 0.15 s（钳在 0.10~0.20；固件
+  ``SP_CMD_TIMEOUT_MS=500``，留裕量），只在“已接管且 cmd_vel 在有效期内”发送。
+* 状态可观测：``/balance_car/bridge_state``（std_msgs/String，
+  ``control=readonly|taken_over reason=... max_sp=...``）；仲裁动作同时发到
+  ``~reply_topic``。
 * 所有写串口的操作都走后台线程的同一把写锁；断线时返回失败、不阻塞 ROS 回调。
 * 收到固件命令回显（如 ``SP ok 0.000``）不会当成坏帧；``ERR:...`` 回显按 warning
   节流记录（例如旧固件对 ``ST`` 的 ``ERR:unknown cmd``）。
+
+限速单位
+--------
+``~max_sp`` 单位是固件接口的 count/50ms（``SP=8`` ≈ 14.8 mm/s）。``~max_sp_source=auto``
+时串口连上发一次 ``?``，以车端回显 ``MS=`` 为有效上限；解析不到告警并回退
+``~max_sp``。日志与 ``bridge_state`` 同时显示 ``count/50ms`` 与 ``mm/s``。
+**绝不**给车端写 ``MS``，也不靠改 K/I/X 补差。
+
+参数下发通道（默认禁用，只允许只读查询）
+----------------------------------------
+* ``~raw_cmd_topic``（默认 ``/balance_car/raw_cmd``，``std_msgs/String``）保留，但
+  ``~enable_raw_cmd`` 默认 **false**（通道关闭时忽略，不写串口）；启用后还必须在
+  **已接管**状态才受理。
+* 只允许 ``?`` / ``!`` 只读查询；``O``/``P``/``D``/``K``/``X``/``I``/``N``/``M``/``Y``/
+  ``SAVE``/``LOAD``/``DEF`` 以及 ``SP``/``ST`` 一律拒绝，``~reply_topic`` 收到
+  ``REJECT: read-only interface``，**不写车端**。
+* ``~reply_topic``（默认 ``/balance_car/reply``）另会原样转发固件回显
+  （``PAR: ...``、``SP ok ...``、``ERR:...``）。
 
 时间戳：固件 ``millis()`` 与主机不同源；``header.stamp`` 用**主机接收时刻**
 （``TelemetryFrame.received_at``），固件原始毫秒值放在 ``/balance_car/state[5]``。
@@ -70,13 +99,13 @@ import tf2_ros
 
 # 源码树直接运行时（未 catkin build / 未 source devel）也能 import 到包内模块。
 try:
-    from balance_car_bridge import protocol, command
+    from balance_car_bridge import arbitration, protocol
 except ImportError:
     _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     _SRC_DIR = os.path.join(_PKG_ROOT, "src")
     if _SRC_DIR not in sys.path:
         sys.path.insert(0, _SRC_DIR)
-    from balance_car_bridge import protocol, command
+    from balance_car_bridge import arbitration, protocol
 
 
 # ---------------------------------------------------------------------------
@@ -125,9 +154,8 @@ RX_BUF_MAX = 8192         # 行重组缓冲上限，超过视为流已损坏（�
 SERIAL_TIMEOUT_S = 0.1    # pyserial 读超时：决定线程多快能响应 stop_event
 SERIAL_WRITE_TIMEOUT_S = 0.5
 STATS_PERIOD_S = 10.0     # 统计日志周期
-SP_CHANGE_EPS = 0.05      # SP 变化小于该值( count/50ms) 且未到心跳时间 → 不重复下发
-SP_HEARTBEAT_S = 0.5      # 命令心跳：即使值不变，至少每 0.5s 重发一次
-WATCHDOG_PERIOD_S = 0.1   # 看门狗检查周期
+#: SP 心跳/变化阈值/看门狗参数都在 arbitration.ControlArbiter 里（默认心跳 0.15 s）。
+WATCHDOG_PERIOD_S = 0.05  # 仲裁 tick 周期（撤销/ROI/心跳）；20 Hz 让心跳抖动 <=50ms
 
 #: 认为“值得告警”的转向分量阈值（rad/s）；固件当前转向环 T/U=0（关闭）。
 YAW_IGNORE_EPS = 0.05
@@ -143,6 +171,19 @@ def _monotonic():
 def _is_finite(value):
     """math.isfinite 是 3.2+ 才有的；py2.7 用 isnan/isinf 组合。"""
     return not (math.isnan(value) or math.isinf(value))
+
+
+def _as_bool(value):
+    """把 ROS 参数（bool / int / "true" / "false" 字符串）统一成 bool。
+
+    roslaunch 的 ``$(arg)`` 常以字符串形式进参数服务器，直接 ``bool("false")``
+    会得到 True；这里显式处理，避免“默认只读”被误开成接管。
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 class _SerialReader(threading.Thread):
@@ -161,7 +202,13 @@ class _SerialReader(threading.Thread):
         self._backoff_s = backoff_s
         self._stop_event = node.stop_event
         self._ser = None
+        self._connected = False
         self._write_lock = threading.Lock()
+
+    @property
+    def connected(self):
+        """串口当前是否已打开（仲裁层据此决定能否写 / 能否接管）。"""
+        return self._connected
 
     # -- 对外：命令写口（node 的 cmd_vel / watchdog / estop 调到这里） --------
     def write_line(self, text):
@@ -209,6 +256,7 @@ class _SerialReader(threading.Thread):
                     self._stop_event.wait(self._backoff_s)
                     continue
                 buf = bytearray()
+                self._connected = True
                 self._node.on_serial_connected()
 
             try:
@@ -252,6 +300,7 @@ class _SerialReader(threading.Thread):
         self._close()
 
     def _close(self):
+        was_connected = False
         with self._write_lock:
             if self._ser is not None:
                 try:
@@ -259,6 +308,10 @@ class _SerialReader(threading.Thread):
                 except Exception:
                     pass
                 self._ser = None
+                was_connected = self._connected
+            self._connected = False
+        if was_connected:
+            self._node.on_serial_disconnected()
 
 
 class BalanceCarBridgeNode(object):
@@ -267,7 +320,9 @@ class BalanceCarBridgeNode(object):
     def __init__(self):
         # ---- 参数（全部是私有参数 ~name，launch/yaml 可覆盖） --------------
         self.port = str(rospy.get_param("~port", "/dev/ttyUSB0"))
-        self.baud = int(rospy.get_param("~baud", 9600))
+        # 有线 UART：Jetson /dev/ttyTHS1 ↔ STM32 USART2，115200 8N1。
+        # 蓝牙 JDY-23 是 9600：用蓝牙时必须显式 baud:=9600（固件蓝牙侧不改）。
+        self.baud = int(rospy.get_param("~baud", 115200))
         self.frame_id = str(rospy.get_param("~frame_id", "base_link"))
         self.odom_frame = str(rospy.get_param("~odom_frame", "odom"))
         self.publish_rate = float(rospy.get_param("~publish_rate", 20.0))
@@ -283,6 +338,33 @@ class BalanceCarBridgeNode(object):
         if self.max_sp <= 0.0:
             rospy.logwarn("max_sp={0} 非法，回退到 8.0 count/50ms".format(self.max_sp))
             self.max_sp = 8.0
+        # 限速单位来源：auto = 优先用车端 ? 回显的 MS=；config = 只用 ~max_sp。
+        self.max_sp_source = str(rospy.get_param(
+            "~max_sp_source", arbitration.MAX_SP_SOURCE_AUTO)).strip().lower()
+        if self.max_sp_source not in arbitration.MAX_SP_SOURCES:
+            rospy.logwarn("max_sp_source={0!r} 非法，回退 auto（auto|config）".format(
+                self.max_sp_source))
+            self.max_sp_source = arbitration.MAX_SP_SOURCE_AUTO
+
+        # ---- 控制权仲裁参数（默认只读；显式接管后才允许 cmd_vel 落地） ----
+        self.control_enabled = _as_bool(rospy.get_param("~control_enabled", False))
+        self.takeover_service_name = str(rospy.get_param("~takeover_service", "~takeover"))
+        self.release_service_name = str(rospy.get_param("~release_service", "~release"))
+        self.stop_service_name = str(rospy.get_param("~stop_service", "~stop"))
+        self.roi_timeout_s = max(0.1, float(rospy.get_param("~roi_timeout_s", 5.0)))
+        self.sp_heartbeat_s = float(rospy.get_param(
+            "~sp_heartbeat_s", arbitration.DEFAULT_HEARTBEAT_S))
+        self.bridge_state_topic = str(rospy.get_param(
+            "~bridge_state_topic", "/balance_car/bridge_state"))
+
+        # 参数下发通道（默认禁用，只允许 ? / ! 只读查询）
+        self.raw_cmd_topic = str(rospy.get_param("~raw_cmd_topic", "/balance_car/raw_cmd"))
+        self.reply_topic = str(rospy.get_param("~reply_topic", "/balance_car/reply"))
+        self.raw_cmd_max_hz = float(rospy.get_param("~raw_cmd_max_hz", 10.0))
+        if self.raw_cmd_max_hz <= 0.0:
+            rospy.logwarn("raw_cmd_max_hz={0} 非法，回退到 10.0 Hz".format(self.raw_cmd_max_hz))
+            self.raw_cmd_max_hz = 10.0
+        self.enable_raw_cmd = _as_bool(rospy.get_param("~enable_raw_cmd", False))
 
         # ---- 内部状态 -----------------------------------------------------
         self.stop_event = threading.Event()
@@ -294,19 +376,22 @@ class BalanceCarBridgeNode(object):
         self._stats = {"lines": 0, "d": 0, "g": 0, "bad": 0, "dropped": 0,
                        "echo": 0, "echo_err": 0}
         self._stats_last = _monotonic()
-        self._last_cmd_vel_time = _monotonic()
-        self._last_sp = None
-        self._last_sp_send = 0.0
-        self._zero_sp_sent = False
+        self._serial_connect_count = 0
+        self._last_raw_cmd_time = 0.0
         self._shutdown_done = False
 
         # ---- 发布者 / TF --------------------------------------------------
         self.pub_imu = rospy.Publisher("imu", Imu, queue_size=10)
         self.pub_odom = rospy.Publisher("odom", Odometry, queue_size=10)
         self.pub_state = rospy.Publisher("balance_car/state", Float32MultiArray, queue_size=10)
+        # 固件回显 / raw 拒绝原因 / 仲裁动作：演示可见（队列放宽，避免短时回显被挤掉）
+        self.pub_reply = rospy.Publisher(self.reply_topic, String, queue_size=50)
+        # 控制权状态：latched，晚订阅者也能看到当前 control=...
+        self.pub_bridge_state = rospy.Publisher(
+            self.bridge_state_topic, String, queue_size=10, latch=True)
         self.tf_broadcaster = tf2_ros.TransformBroadcaster()
 
-        # ---- 输入源：串口线程 或 回放话题 --------------------------------
+        # ---- 输入源：串口线程（稍后启动）或 回放话题 ----------------------
         if self.input_topic:
             rospy.Subscriber(self.input_topic, String, self._on_replay_msg, queue_size=100)
             rospy.loginfo("回放模式：不打开串口，订阅 %s（每行一条遥测文本）", self.input_topic)
@@ -315,23 +400,57 @@ class BalanceCarBridgeNode(object):
                 raise RuntimeError(
                     "未安装 pyserial：实车串口模式需要 python-serial / python3-serial")
             self._reader = _SerialReader(self, self.port, self.baud, self.reconnect_backoff)
-            self._reader.start()
-            rospy.loginfo("串口模式：%s @ %d 8N1（遥测只读 + SP 命令，断线自动重连）",
+            rospy.loginfo("串口模式：%s @ %d 8N1（遥测只读；运动命令需显式接管，断线自动重连）",
                           self.port, self.baud)
+
+        # ---- 控制权仲裁：运动命令的唯一写口 -------------------------------
+        self.arbiter = arbitration.ControlArbiter(
+            link=self._reader,
+            now_fn=_monotonic,
+            log_fn=self.log_throttled,
+            reply_fn=self._publish_reply,
+            state_fn=self._publish_bridge_state,
+            cmd_vel_timeout=self.cmd_vel_timeout,
+            roi_timeout_s=self.roi_timeout_s,
+            heartbeat_s=self.sp_heartbeat_s,
+            cmd_vel_rate=self.cmd_vel_rate,
+            max_sp=self.max_sp,
+            max_sp_source=self.max_sp_source,
+            control_enabled=self.control_enabled,
+            enable_raw_cmd=self.enable_raw_cmd,
+        )
 
         # ---- 命令通路 -----------------------------------------------------
         rospy.Subscriber(self.cmd_vel_topic, Twist, self._on_cmd_vel, queue_size=10)
-        self.estop_service = rospy.Service("~estop", Trigger, self._handle_estop)
+        # 参数下发通道：默认禁用；启用后也必须在已接管状态，只允许 ? / !
+        rospy.Subscriber(self.raw_cmd_topic, String, self._on_raw_cmd, queue_size=10)
+        # ~estop 保留为 ~stop 的别名（旧脚本兼容）
+        self.srv_estop = rospy.Service("~estop", Trigger, self._handle_estop)
+        self.srv_stop = rospy.Service(self.stop_service_name, Trigger, self._handle_stop)
+        self.srv_takeover = rospy.Service(
+            self.takeover_service_name, Trigger, self._handle_takeover)
+        self.srv_release = rospy.Service(
+            self.release_service_name, Trigger, self._handle_release)
 
         # ---- 定时器 -------------------------------------------------------
         rospy.Timer(rospy.Duration(1.0 / self.publish_rate), self._publish_tick)
         rospy.Timer(rospy.Duration(WATCHDOG_PERIOD_S), self._watchdog)
 
+        # 串口线程最后启动：此时 arbiter / 服务 / 发布者都已就绪
+        if self._reader is not None:
+            self._reader.start()
+
         rospy.loginfo(
             "balance_car_bridge 就绪：publish_rate=%.1f Hz frame_id=%s odom_frame=%s "
-            "cmd_vel=%s max_sp=%.2f cmd_vel_timeout=%.2fs", self.publish_rate,
-            self.frame_id, self.odom_frame, self.cmd_vel_topic, self.max_sp,
-            self.cmd_vel_timeout)
+            "cmd_vel=%s control=%s max_sp=%s sp_source=%s heartbeat_s=%.3f "
+            "roi_timeout_s=%.2f raw_cmd=%s enable_raw_cmd=%s bridge_state=%s",
+            self.publish_rate, self.frame_id, self.odom_frame, self.cmd_vel_topic,
+            self.arbiter.state, arbitration.format_max_sp_units(self.arbiter.effective_max_sp),
+            self.arbiter.max_sp_source, self.arbiter.heartbeat_s, self.arbiter.roi_timeout_s,
+            self.raw_cmd_topic, self.enable_raw_cmd, self.bridge_state_topic)
+        if self.control_enabled:
+            rospy.logwarn("control_enabled=true：启动即接管（显式配置），串口连上后会发一次 SP 0")
+        self._publish_bridge_state()
 
     # ------------------------------------------------------------------
     # 输入
@@ -346,6 +465,10 @@ class BalanceCarBridgeNode(object):
         if prefix not in ("D", "G"):
             # 固件命令回显（"SP ok ..."、"MOTION OK"、旧固件的 "ERR:unknown cmd" 等）
             self._stats["echo"] += 1
+            # 原样转发到 ~reply_topic（一行一条；演示可见性关键，统计/坏行计数不受影响）
+            self._publish_reply(stripped)
+            # ? 回显 → 解析 MS/P/D/O 等（只读；max_sp_source=auto 时据此定有效上限）
+            self.arbiter.observe_echo(stripped)
             if stripped.upper().startswith("ERR"):
                 # 固件拒绝命令：按 warning 记录（不是节点错误，也不是遥测坏帧）。
                 # 典型场景：旧固件（< v0.3）不支持 ST，回 "ERR:unknown cmd"；~estop 随后仍发 SP 0。
@@ -393,10 +516,21 @@ class BalanceCarBridgeNode(object):
         self.handle_line(msg.data)
 
     def on_serial_connected(self):
-        """串口（重新）连上：把速度指令归零，保证上车后不会残留旧 ``SP``。"""
-        rospy.loginfo("串口已连接：%s @ %d 8N1", self.port, self.baud)
-        self._last_cmd_vel_time = _monotonic()
-        self._zero_sp_sent = self._send_sp(0.0)
+        """串口（重新）连上：交给仲裁层。
+
+        默认只读时只发 ``?``（只读查询），**不发任何运动命令**；只有已接管状态
+        才重发一次 ``SP 0``（车端可能已复位），并保持接管。
+        """
+        is_reconnect = self._serial_connect_count > 0
+        self._serial_connect_count += 1
+        rospy.loginfo("串口已连接：%s @ %d 8N1（第 %d 次；reconnect=%s）",
+                      self.port, self.baud, self._serial_connect_count, is_reconnect)
+        self.arbiter.on_connected(is_reconnect=is_reconnect)
+
+    def on_serial_disconnected(self):
+        """串口断开：只清发送缓存；控制权状态不因掉线自动改变（重连不抢）。"""
+        rospy.logwarn("串口断开：%s（等待自动重连；不会自动接管/自动重新接管）", self.port)
+        self.arbiter.on_disconnected()
 
     # ------------------------------------------------------------------
     # 发布（rospy.Timer 线程；rospy.Publisher 线程安全）
@@ -494,14 +628,28 @@ class BalanceCarBridgeNode(object):
         msg.data = data
         self.pub_state.publish(msg)
 
+    def _publish_reply(self, text):
+        """把一行固件回显 / ``REJECT: ...`` / 仲裁动作发到 ``~reply_topic``。"""
+        msg = String()
+        msg.data = text
+        self.pub_reply.publish(msg)
+
+    def _publish_bridge_state(self, text=None):
+        """仲裁状态 → ``/balance_car/bridge_state``（latched，内容如 control=readonly ...）。"""
+        if rospy.is_shutdown():
+            return
+        msg = String()
+        msg.data = text if text is not None else self.arbiter.state_string()
+        self.pub_bridge_state.publish(msg)
+
     # ------------------------------------------------------------------
     # 命令通路：/cmd_vel → SP，看门狗，急停
     # ------------------------------------------------------------------
     def _on_cmd_vel(self, msg):
-        self._last_cmd_vel_time = _monotonic()
+        """/cmd_vel → 仲裁层。只读时忽略；已接管才映射为 SP（含限幅/心跳/看门狗）。"""
         linear_x = float(msg.linear.x)
         if not _is_finite(linear_x):
-            self.log_throttled("warn", "cmd_vel.linear.x 非有限值，忽略", key="bad-cmd-vel")
+            self.log_throttled("warn", "cmd_vel.linear_x 非有限值，忽略", key="bad-cmd-vel")
             return
         if abs(float(msg.angular.z)) > YAW_IGNORE_EPS:
             self.log_throttled(
@@ -511,62 +659,86 @@ class BalanceCarBridgeNode(object):
                 key="yaw-ignored",
                 period=10.0,
             )
-        sp = command.clamp_to_sp(linear_x, self.max_sp)
-        now = _monotonic()
-        # 命令节流：值几乎不变且未到心跳时间 → 不重复写串口（避免 9600 波特被命令挤占）
-        if (self._last_sp is not None
-                and abs(sp - self._last_sp) < SP_CHANGE_EPS
-                and (now - self._last_sp_send) < SP_HEARTBEAT_S):
-            return
-        if (now - self._last_sp_send) < (1.0 / self.cmd_vel_rate) and self._last_sp is not None:
-            return  # 最高下发频率限制
-        self._send_sp(sp)
+        self.arbiter.on_cmd_vel(linear_x)
 
-    def _watchdog(self, event=None):
-        if self._reader is None:
-            return
-        if self._zero_sp_sent:
-            return
-        if (_monotonic() - self._last_cmd_vel_time) < self.cmd_vel_timeout:
-            return
-        rospy.logwarn("cmd_vel 超时 %.2fs，发送 SP 0（速度指令归零）", self.cmd_vel_timeout)
-        self._zero_sp_sent = self._send_sp(0.0)
+    def _on_raw_cmd(self, msg):
+        """``~raw_cmd_topic`` 回调：默认禁用；启用后必须在已接管状态才受理。
 
-    def _send_sp(self, sp):
-        """把 SP 值写到串口；成功 True。sp 单位 count/50ms（+ = 后退）。"""
-        line = command.format_sp_command(sp)
-        self._last_sp = float(sp)
-        self._last_sp_send = _monotonic()
-        if self._reader is None:
+        只允许 ``?`` / ``!`` 只读查询；一切写参数 / 存 flash / SP / ST 命令返回
+        ``REJECT: read-only interface``，**不写串口**。
+        """
+        line = getattr(msg, "data", None)
+        decision, reason, payload = self.arbiter.check_raw(line)
+
+        if decision == arbitration.RAW_DECISION_DISABLED:
+            # 通道关闭：完全忽略（只留一条节流日志，不回 REJECT 刷屏）
             self.log_throttled(
                 "warn",
-                "当前无串口（回放模式？），命令未下发：{0!r}".format(line.strip()),
-                key="no-serial-cmd",
+                "raw_cmd 通道已禁用（~enable_raw_cmd=false），忽略：{0!r}".format(line),
+                key="raw-cmd-disabled",
                 period=10.0,
             )
-            return False
-        ok = self._reader.write_line(line)
-        if ok:
-            rospy.logdebug("下发命令 %r", line.strip())
-        return ok
+            return
+
+        if decision == arbitration.RAW_DECISION_REJECTED:
+            self.log_throttled(
+                "warn",
+                "raw_cmd 被拒绝：{0!r}（{1}）".format(line, reason),
+                key="raw-cmd-reject",
+                period=2.0,
+            )
+            self._publish_reply("REJECT: " + reason)
+            return
+
+        now = _monotonic()
+        min_interval = 1.0 / self.raw_cmd_max_hz
+        if (now - self._last_raw_cmd_time) < min_interval:
+            self.log_throttled(
+                "warn",
+                "raw_cmd 超过 {0:.1f} Hz 上限，已丢弃：{1!r}".format(
+                    self.raw_cmd_max_hz, line),
+                key="raw-cmd-rate",
+                period=5.0,
+            )
+            self._publish_reply(
+                "REJECT: 超过 ~raw_cmd_max_hz={0:.1f} Hz".format(self.raw_cmd_max_hz))
+            return
+        self._last_raw_cmd_time = now
+
+        if self._reader is None or not self._reader.connected:
+            self.log_throttled(
+                "warn",
+                "当前无串口（回放模式？），raw_cmd 未下发：{0!r}".format(payload),
+                key="no-serial-raw-cmd",
+                period=10.0,
+            )
+            self._publish_reply("REJECT: 串口不可用（回放模式？），命令未下发")
+            return
+        if not self._reader.write_line(payload + "\n"):
+            self._publish_reply("REJECT: 串口写入失败，命令未下发")
+            return
+        rospy.loginfo("raw_cmd 只读查询已下发：%r", payload)
+
+    def _watchdog(self, event=None):
+        """仲裁 tick（10 Hz）：上游断流撤销、ROI 自动释放、SP 心跳、MS 回退。"""
+        self.arbiter.tick()
+
+    def _handle_takeover(self, req):
+        ok, message = self.arbiter.takeover()
+        return TriggerResponse(success=bool(ok), message=message)
+
+    def _handle_release(self, req):
+        ok, message = self.arbiter.release("release_requested")
+        return TriggerResponse(success=bool(ok), message=message)
+
+    def _handle_stop(self, req):
+        """``~stop``：任何状态都发 ``ST`` + ``SP 0`` 并置未接管（安全越权）。"""
+        ok, message = self.arbiter.stop()
+        return TriggerResponse(success=bool(ok), message=message)
 
     def _handle_estop(self, req):
-        """``~estop``：先 ST（v0.3+ 完整急停），再 SP 0（旧固件回退），双保险。"""
-        st_line, sp_line = command.format_estop_commands()
-        ok_st = False
-        if self._reader is not None:
-            ok_st = self._reader.write_line(st_line)
-        ok_sp = self._send_sp(0.0)
-        self._zero_sp_sent = ok_sp
-        if ok_st or ok_sp:
-            rospy.logwarn(
-                "~estop 触发：ST(sent=%s) + SP 0(sent=%s)。ST 为 v0.3+ 固件整词急停；"
-                "旧固件会回 ERR:unknown cmd（warning，回退由 SP 0 完成）。", ok_st, ok_sp)
-            return TriggerResponse(
-                success=True,
-                message="ST sent={0}, SP 0 sent={1}".format(ok_st, ok_sp))
-        rospy.logerr("~estop 触发但串口不可用：ST / SP 0 均未下发！")
-        return TriggerResponse(success=False, message="serial not available; ST/SP 0 not sent")
+        """``~estop``：``~stop`` 的别名（旧脚本兼容）。"""
+        return self._handle_stop(req)
 
     # ------------------------------------------------------------------
     # 工具
@@ -605,12 +777,9 @@ class BalanceCarBridgeNode(object):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        # 只在“已接管”时补一次 SP 0；只读退出零运动写入（默认行为）。
+        self.arbiter.shutdown()
         if self._reader is not None:
-            try:
-                self._reader.write_line(command.format_sp_command(0.0))
-                rospy.loginfo("退出前已下发 SP 0")
-            except Exception:
-                pass
             self.stop_event.set()
             self._reader.join(timeout=2.0)
             self._reader = None

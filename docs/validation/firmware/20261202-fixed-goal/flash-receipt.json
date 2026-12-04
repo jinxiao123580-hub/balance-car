@@ -1,0 +1,11 @@
+{
+  "status": "flashed_verified_reset",
+  "firmware": "20261202F",
+  "profile": 9,
+  "time": "2026-12-02T15:43:08+08:00",
+  "elf_sha256": "61285fe480a01193c96f10c511fe8fce8ab27b65e863fbea954f3f58c271c2da",
+  "log": "docs/validation/firmware/20261202-fixed-goal/flash-stlink.log",
+  "log_sha256": "d8f495c5dc6449e80fd86bec56321ac8e4787378d89de59c4af929c0ee4d3c06",
+  "rebuilt": false,
+  "motion_tested": false
+}

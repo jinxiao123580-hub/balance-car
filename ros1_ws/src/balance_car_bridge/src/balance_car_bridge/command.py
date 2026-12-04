@@ -99,3 +99,89 @@ def sp_command_for_linear_x(linear_x_m_s, max_sp):
 def is_sp_zero(sp):
     """是否等价于“停车”档。"""
     return abs(float(sp)) < SP_ZERO_EPS
+
+
+# ---------------------------------------------------------------------------
+# raw 命令通道：/balance_car/raw_cmd（std_msgs/String）的准入校验
+# ---------------------------------------------------------------------------
+# 安全策略（命令接口层最小修正，2026-12）：
+#
+# * raw 通道**默认禁用**（节点参数 ``~enable_raw_cmd=false``）；
+# * 即使启用，也必须处于**已接管**状态才受理
+#   （``arbitration.ControlArbiter.check_raw`` 先查状态再调本函数）；
+# * 只允许只读查询：``?``（固件回 ``PAR: ...`` 参数行）与 ``!``（诊断信息）；
+# * 一切会改车端状态的命令——单字母 22 项 ``P D O …``、两字母 ``MS``/``SV``/``EG``、
+#   整词 ``SAVE``/``LOAD``/``DEF``，以及 ``SP``/``ST``——**一律拒绝**，
+#   原因固定为 ``read-only interface``，节点广播 ``REJECT: read-only interface``。
+#   （``SP`` 仍由 ``/cmd_vel`` 专用通路负责，``ST`` 由 ``~estop``/``~stop`` 负责。）
+#
+# 事实来源：``software/firmware/src/panel/cmd.h`` 文件头「解析优先级」——
+# 单字母 22 项、两字母 MS/SV/EG、整词 SAVE/LOAD/DEF 都会改 RAM 参数或触发
+# flash 存取，不属于只读接口。
+
+#: 所有写命令被拒时的固定原因（节点前缀 ``REJECT: `` 后广播）。
+READ_ONLY_REJECT_REASON = "read-only interface"
+
+#: 只读查询白名单：``?`` = 参数回显（PAR: ...），``!`` = 诊断信息。
+RAW_QUERY_COMMANDS = ("?", "!")
+
+#: raw 单行命令的最大长度（字符）。固件行缓冲 48 B、单次最多读 32 B（cmd.h §五），
+#: 这里压在 32 B 以内，超长一律在主机侧拒绝，不把垃圾灌进串口链路。
+RAW_COMMAND_MAX_LEN = 32
+
+try:  # Python 2.7：msg.data 可能是 str 或 unicode；Python 3 只有 str
+    _STRING_TYPES = (basestring,)  # noqa: F821  (py2 内建)
+except NameError:  # pragma: no cover - py3 分支
+    _STRING_TYPES = (str,)
+
+
+def validate_raw_command(line):
+    """校验一行手工下发的固件命令，返回 ``(ok, reason)``。
+
+    这是 ``~raw_cmd_topic``（默认 ``/balance_car/raw_cmd``）的**语法/语义**校验；
+    “通道是否启用、是否已接管”由 :class:`arbitration.ControlArbiter` 先行判断。
+    ``ok=True`` 才允许把 ``line + "\\n"`` 交给串口写口；``ok=False`` 时节点以
+    ``REJECT: <reason>`` 广播到 ``~reply_topic``。
+
+    纯函数、无 ROS 依赖、py2.7/py3.6 通用，可单测。**只允许只读查询**：
+
+    * ``?`` —— 参数回显（``PAR: ... MS=...``）；
+    * ``!`` —— 诊断信息。
+
+    其余一律拒绝（``read-only interface``）：单字母参数 ``O 3.0`` / ``P 600`` /
+    ``X 0.02``，两字母 ``MS 30`` / ``SV 0.1`` / ``EG 0.05``，整词 ``SAVE`` /
+    ``LOAD`` / ``DEF``，速度命令 ``SP 5``，急停 ``ST``。结构性问题（None、非字符串、
+    换行、控制字符、非 ASCII、超长、空行、非字母前缀）单独给出原因。
+
+    大小写与首尾空格宽容（固件 ``handleLine`` 允许前导空格与大小写混用，cmd.h §五）。
+
+    :param line: 一行原始命令（不含行尾换行；带换行会被拒绝）
+    :returns: ``(ok, reason)``；``ok=True`` 时 ``reason`` 为 ``""``
+    """
+    if line is None:
+        return False, "命令为空（msg.data 是 None）"
+    if not isinstance(line, _STRING_TYPES):
+        return False, "命令类型非法（需要字符串，实际 {0}）".format(type(line).__name__)
+    if "\n" in line or "\r" in line:
+        return False, "含换行符（msg.data 必须是单行命令，不要带 \\n）"
+    for char in line:
+        code = ord(char)
+        if code < 0x20 or code == 0x7F:
+            return False, "含控制字符（0x{0:02X}），只允许可见 ASCII".format(code)
+        if code > 0x7E:
+            return False, "含非 ASCII 字符，固件只接受 ASCII 命令"
+
+    body = line.strip()
+    if not body:
+        return False, "命令为空（空白行）"
+    if len(body) > RAW_COMMAND_MAX_LEN:
+        return False, "命令过长（{0} > {1} 字符）".format(len(body), RAW_COMMAND_MAX_LEN)
+    if body in RAW_QUERY_COMMANDS:
+        return True, ""
+
+    parts = body.split()
+    head = parts[0]
+    if head.isalpha():
+        # 写参数 / flash 存取 / SP / ST 全部走这里——接口层只读，没有例外。
+        return False, READ_ONLY_REJECT_REASON
+    return False, "非法前缀 {0!r}（只读接口只允许 ? 或 !）".format(head)

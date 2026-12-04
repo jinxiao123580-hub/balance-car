@@ -1,0 +1,750 @@
+--- before/software/firmware/src/control/cascade.cpp
++++ after/software/firmware/src/control/cascade.cpp
+@@ -77,9 +77,9 @@
+ //   现在 speedAngleCorrection 正是经 updateAuthority() 叠加到 targetBalanceAngle（串级结构已恢复），
+ //   被删除的是更早的 speedDirect（直接叠 STEP Hz）通道，看代码为准。）
+ // 很小的速度误差不积分，避免零附近反复积累
+-// SPEED_ERROR_DEADBAND（J）：速度误差积分门控死区 ｜ 单位 count/50ms ｜ 默认 2（≈3.7mm/s）｜
++// SPEED_ERROR_DEADBAND（J）：速度 P / 积分门控死区 ｜ 单位 count/50ms ｜ 默认 0.5（≈0.93mm/s）｜
+ //   只有 |speedError|>J 且外环权限>=0.2 才继续累积积分 ｜ 写：panel J/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
+-float SPEED_ERROR_DEADBAND = 2.0f;  // 速度误差死区(速度环积分门控) 2026-09-02 可调=J
++float SPEED_ERROR_DEADBAND = 0.5f;  // J：原 2.0 的四分之一，同时作用于速度 P 与积分门控。
+ // 目标速度变化限幅。
+ // 当前targetForwardSpeed通常为0，这个参数主要为后续遥控前进保留。
+ // 2026-11-19：8 太小——车被锁在"几 mm/s"的静摩擦主导区间，任何环都稳不住。
+@@ -184,11 +184,11 @@
+ // 这一路直接读取编码器累计位置，400Hz更新，不等待50ms速度窗口。
+ // ------------------------------------------------------------
+ // 标准串级位置外环：位置误差先生成一个受限目标速度，不直接抢占STEP输出。
+-// positionKp（X）：位置 P 外环增益 / 运动控制 v2 总开关 ｜ 单位 (count/50ms)/count ｜ 默认 0（Phase A v2 默认关；原 5.0 会把静止漂移
+-//   放大到 230counts/s）。写：panel X/LOAD/DEF ｜ 读：control::outerLoop(v2 位置环)/remote 运动计划 ｜ 100Hz。
++// positionKp（X）：位置 P 外环增益 / 运动控制 v2 总开关 ｜ 单位 (count/50ms)/count ｜ 默认 0.02。
++//   写：panel X/LOAD/DEF ｜ 读：control::outerLoop(v2 位置环)/remote 运动计划 ｜ 100Hz。
+ //   （注：上方“位置快速拉回…400Hz 直接读取编码器…立即给反向 STEP 修正”与当前实现不符：
+ //    现在位置环在 remote/position_jog.cpp，只生成受限目标速度、不直接抢占 STEP；cascade 只保存参数与诊断量。）
+-float positionKp = 0.0f;  // Phase A：v2 位置环默认关（X 0.02 打开做对比）；0 时 positionLoopActive()=false → 旧路径。
++float positionKp = 0.02f;  // X：启用小增益位置环；置 0 仍可关闭。
+ // MAX_POSITION_RETURN_SPEED（Y）：位置环修正量(trim)限幅 ｜ 单位 count/50ms ｜ 默认 2.0(v2，≈3.7mm/s)｜
+ //   写：panel Y/LOAD/DEF ｜ 读：control::outerLoop(v2 trim)/remote 运动计划 ｜ 100Hz。
+ float MAX_POSITION_RETURN_SPEED = 2.0f;  // v2：位置环输出限幅 2.0 count/50ms（≈3.7mm/s），旧 0.30 太小。
+@@ -248,8 +248,8 @@
+ //
+ // 数据流（100Hz）：
+ //   speedCmd[count/50ms]
+-//     └─ rampTargetCount += speedCmd*0.2   (SP 命令 → 位置斜坡；SP=0 时锁到 vehiclePosition；
+-//                                          斜坡后夹 vehiclePosition±POS_ERR_CLAMP 防堵转跑远)
++//     └─ rampTargetCount -= speedCmd*0.2   (SP 命令 → 位置斜坡；SP=0 时保持停车目标；
++//                                          仅运动时夹 vehiclePosition±POS_ERR_CLAMP 防堵转跑远)
+ //          └─ posErr = clamp(rampTargetCount - vehiclePosition, ±POS_ERR_CLAMP)，再扣死区 M
+ //               └─ trim = clamp(X*posErr, ±Y)                 [位置环只修残差，±Y 是修正量限幅]
+ //                    └─ velCmd = clamp(speedCmd + trim, ±MS)   [前馈 = 指令速度本身]
+@@ -294,16 +294,18 @@
+     // ① 位置斜坡：只在 100Hz 外环推进一步（10ms/50ms = 0.2）。
+     if (speedCmd != 0.0f) {
+       rampTargetCount -= speedCmd * MOTION_RAMP_DT_RATIO; // legacy position: backward positive
++      // 运动时限制参考超前量，防堵转后放开窜车；驻车时只限误差，不移动停车点。
++      rampTargetCount = clampf(rampTargetCount,
++                               vehiclePosition - POS_ERR_CLAMP,
++                               vehiclePosition + POS_ERR_CLAMP);
++      targetVehiclePosition = rampTargetCount;
+     } else {
+-      // SP=0：斜坡停住，并把位置目标锁到当前实际位置——停车后不许自己往回走（无回位拉扯）。
+-      rampTargetCount = vehiclePosition;
++      // SP=0：使用事件级捕获的停车点；静止期间不能每拍跟随实际位置。
++      // remote 在启用、停车、手动控制交接及故障恢复时重建目标。
++      rampTargetCount = targetVehiclePosition;
+       speedIntegral = 0.0f;  // 同时清速度积分（Lead：SP=0 时积分必须归零，防停车后倒溜）
+     }
+-    // ①b 位置参考抗饱和：被按住/堵转时斜坡目标不允许跑出当前实际位置的 ±POS_ERR_CLAMP，
+-    //     否则目标越跑越远，放开瞬间会"窜"出去（误差钳位只钳 trim，钳不住参考本身）。
+-    rampTargetCount = clampf(rampTargetCount,
+-                             vehiclePosition - POS_ERR_CLAMP,
+-                             vehiclePosition + POS_ERR_CLAMP);
++    positionError = rampTargetCount - vehiclePosition; // 遥测与实际位置环共用同一个目标。
+     // ② 位置环：误差先钳位（防大误差一次性拽飞），再扣死区 M（小误差不进 P，避免死区边缘抖）。
+     float posErr = rampTargetCount - vehiclePosition;
+     posErr = clampf(posErr, - POS_ERR_CLAMP, POS_ERR_CLAMP);
+@@ -367,7 +369,7 @@
+   // --------------------------------------------------------
+   // 6b. 速度误差死区（速度估计修复 2026-11-23）
+   // --------------------------------------------------------
+-  // |speedError| < SPEED_ERROR_DEADBAND(J=2.0 count/50ms) 视为 0：静止时不再追估计噪声，
++  // |speedError| < SPEED_ERROR_DEADBAND(J=0.5 count/50ms) 视为 0：静止时不再追估计噪声，
+   // 避免速度环把残余噪声放大成目标角来回摆。死区与积分门控用同一个 J，口径一致。
+   // 放在 P 之前（D 项用死区前的原始误差，积分门控行为不变：|err|<J 本来也不累积）。
+   if (fabsf(speedError) < SPEED_ERROR_DEADBAND) {
+@@ -485,6 +487,7 @@
+ void clearMotionIntegrator() {
+   speedIntegral = 0.0f;
+   rampTargetCount = vehiclePosition;
++  targetVehiclePosition = vehiclePosition; // 故障/超时重建停车点，恢复后不追旧目标。
+   // 速度测量低通复位：故障恢复不拖旧滤波值，下一拍从当前原始速度重新收敛（task-13）。
+   vehicleSpeedFiltered = -vehicleSpeed; // controller coordinate: forward positive
+ }
+--- before/software/firmware/src/remote/position_jog.cpp
++++ after/software/firmware/src/remote/position_jog.cpp
+@@ -167,6 +167,7 @@
+   vehiclePosition = positionOdom.update(a, b, mode);
+   // Capturing a parking target never rewrites encoder counters or the odometry coordinate.
+   targetVehiclePosition = vehiclePosition;
++  rampTargetCount = vehiclePosition; // 同步串级位置参考；捕获只在事件发生时执行。
+   positionError = positionSpeedTarget = 0;
+   // 无扰接管：把"当前实际下发速度参考"直接当目标，并把速度环的微分历史也对齐，
+   // 这样速度 PI 不会因为参考突变而猛冲（speedIntegral 清零、speedErrorPrev 置为当前误差）。
+--- before/software/firmware/src/panel/cmd.cpp
++++ after/software/firmware/src/panel/cmd.cpp
+@@ -89,7 +89,12 @@
+   // 注意饱和：速度环角修正 = K×speedError 再被 N=0.8° 限幅，|K|=0.10 时
+   //   |speedError| > N/|K| = 8 count/50ms 立刻打满 0.8°，SP≥12 从静止起步即饱和（SP=8 是临界点）。
+   if (isSpeedCmd) {
+-    speedCmd = clampf(- value, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
++    const float nextSpeedCmd = clampf(- value, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
++    // 只在起步/停车边沿捕获一次；重复 SP 0 心跳不能不断移动停车点。
++    if (control::positionLoopActive() && ((speedCmd == 0.0f) != (nextSpeedCmd == 0.0f))) {
++      remote::captureCurrentPositionTarget();
++    }
++    speedCmd = nextSpeedCmd;
+     // 链路超时看护的时间戳：每收到一条 SP（含 SP 0）都刷新，control::outerLoop 100Hz 据此判 500ms 失联。
+     // SP 0 也刷新是有意的：它本身就是"停车"指令，刷新后 speedCmd==0，超时分支不会触发。
+     lastSpeedCmdMs = millis();
+--- before/software/firmware/src/core/state.h
++++ after/software/firmware/src/core/state.h
+@@ -284,7 +284,7 @@
+ //   outerLoop（v2：speedCmd+trim；X=0 旧路径）、故障清零 ｜ 读：遥测第11列、remote/main ｜ 100Hz。
+ extern float positionSpeedTarget;
+ // rampTargetCount：运动控制 v2 的位置斜坡目标 ｜ 单位 平均编码器 count ｜
+-//   v2 路径下每 100Hz 累加 speedCmd*MOTION_RAMP_DT_RATIO；SP=0 时锁到 vehiclePosition（不许回位拉扯）｜
++//   v2 运动时每 100Hz 推进位置参考；SP=0 时保持事件级捕获的 targetVehiclePosition ｜
+ //   写：outerLoop（v2 路径）、clearMotionIntegrator()（故障/保护路径 = vehiclePosition）｜
+ //   读：outerLoop 位置环 @100Hz。
+ extern float rampTargetCount;
+--- before/software/firmware/src/main.cpp
++++ after/software/firmware/src/main.cpp
+@@ -423,6 +423,7 @@
+     // 运动控制 v2：位置斜坡目标跟着归零（上面 clearControlOutputDiagnostics() 里
+     // clearMotionIntegrator() 把它锁到了"归零前"的 vehiclePosition，这里必须再同步一次）。
+     rampTargetCount = 0.0f;
++    targetVehiclePosition = 0.0f; // 里程坐标重置时同步停车点，避免恢复后追旧坐标。
+     positionError = 0.0f;
+     positionSpeedTarget = 0.0f;
+     positionHoldWasEnabled = false;
+--- before/software/ble-panel/ble_tune_panel.py
++++ after/software/ble-panel/ble_tune_panel.py
+@@ -126,11 +126,11 @@
+     ("I", "speedKi", 0.0, -10000.0, 10000.0, 2, "", "速度环Ki（cascade·编码器）"),
+     ("N", "MAX_SPEED_ANGLE", 0.8, -10000.0, 10000.0, 1, "°", "倾角偏置限幅 MAX_SPEED_ANGLE"),
+     ("W", "SPEED_INTEGRAL_LIMIT", 50.0, -10000.0, 10000.0, 1, "", "速度积分限幅（cascade）"),
+-    ("J", "speedErrorDeadband", 2.0, -10000.0, 10000.0, 2, "count/50ms", "速度误差死区（门控积分）"),
++    ("J", "speedErrorDeadband", 0.5, -10000.0, 10000.0, 2, "count/50ms", "速度误差死区（P / 积分）"),
+     ("E", "speedKd", 0.0, -10000.0, 10000.0, 3, "", "速度环微分阻尼（cascade）"),
+-    ("X", "positionKp", 5.0, -10000.0, 10000.0, 3, "", "位置环Kp（建议 0.01~0.05；0=关位置环）"),
+-    ("Y", "maxPositionReturnSpeed", 1.0, -10000.0, 10000.0, 2, "count/50ms", "位置修正速度限幅"),
+-    ("M", "positionDeadband", 0.0, -10000.0, 10000.0, 1, "count", "位置死区"),
++    ("X", "positionKp", 0.02, -10000.0, 10000.0, 3, "", "位置环Kp（建议 0.01~0.05；0=关位置环）"),
++    ("Y", "maxPositionReturnSpeed", 2.0, -10000.0, 10000.0, 2, "count/50ms", "位置修正速度限幅"),
++    ("M", "positionDeadband", 2.0, -10000.0, 10000.0, 1, "count", "位置死区"),
+     ("F", "OUTER_FULL_ANGLE", 5.0, -10000.0, 10000.0, 1, "°", "外环全权限角（cascade）"),
+     ("G", "OUTER_DISABLE_ANGLE", 10.0, -10000.0, 10000.0, 1, "°", "外环退出角（cascade）"),
+     ("T", "turnKp", 0.0, -10000.0, 10000.0, 1, "", "转向P · scheme0"),
+@@ -149,7 +149,7 @@
+ PARAM_GROUPS = (
+     ("① scheme1 生效 · 角度环（WSC）+ 最终输出限幅", ("P", "D", "O", "L")),
+     ("② scheme1 生效 · 速度环（编码器 cascade）+ 外环权限",
+-     ("K", "I", "N", "J", "E", "W", "F", "G", "MS", "SP")),
++     ("K", "I", "N", "J", "E", "W", "F", "G", "MS")),
+     ("③ scheme1 生效 · 位置环", ("X", "Y", "M")),
+     ("④ scheme1 不生效（灰显；保留发送，兼容 scheme 0）", ("Z", "S", "H", "R", "B", "T", "U")),
+ )
+@@ -161,6 +161,7 @@
+ )
+ # 预设按钮：按钮名 -> ((命令字母, 数值), ...)。点一下只发已有文本命令，末尾自动 ? 回读。
+ PRESETS = (
++    ("本次驻车 J0.5 / X0.02", (("J", 0.5), ("X", 0.02))),
+     ("WSC 参考基线", (("P", 910.0), ("D", 0.0), ("K", 0.10), ("I", 0.01), ("L", 1750.0))),
+     ("WSC 加阻尼", (("P", 910.0), ("D", 100.0), ("K", 0.10), ("I", 0.0), ("L", 1750.0))),
+     ("WSC 保守起步", (("P", 700.0), ("D", 100.0), ("K", 0.10), ("I", 0.0), ("L", 1200.0))),
+@@ -349,8 +350,13 @@
+ from PyQt5.QtWidgets import (QApplication, QWidget, QGridLayout, QLabel, QLineEdit,
+                              QSlider, QPushButton, QTextEdit, QVBoxLayout, QHBoxLayout,
+                              QGroupBox, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox,
+-                             QScrollArea, QFrame)
+-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QTimer, QEvent
++                             QScrollArea, QFrame, QTabWidget)
++from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QTimer, QEvent, QCoreApplication, QLibraryInfo
++from PyQt5 import __file__ as _qt_package_file
++
++# 部分 Qt 5 环境会把中文安装路径写成问号；在 QApplication 创建前纠正插件目录。
++if not _ProjectPath(QLibraryInfo.location(QLibraryInfo.PluginsPath)).is_dir():
++    QCoreApplication.setLibraryPaths([str(_ProjectPath(_qt_package_file).parent / "Qt5" / "plugins")])
+ 
+ 
+ class Bridge(QObject):
+@@ -424,148 +430,131 @@
+ 
+     # ---------- UI ----------
+     def build_ui(self):
++        self.setWindowTitle("平衡车控制台")
+         outer = QVBoxLayout(self)
+-        # 底部留 24px：即使窗口被拉到任务栏下方，日志框也不会被盖住
+-        outer.setContentsMargins(8, 8, 8, 24)
++        outer.setContentsMargins(14, 12, 14, 12)
++        outer.setSpacing(10)
+         top = QHBoxLayout()
+         self.status = QLabel("未连接")
+-        self.record_status = QLabel("录制：准备中")
+-        self.record_status.setStyleSheet("color:#ef6c00;")
+-        self.btn_conn = QPushButton("连接")
++        self.btn_conn = QPushButton("连接车辆")
+         self.btn_conn.clicked.connect(self.do_connect)
+-        self.btn_ask = QPushButton("? 回显")
++        self.btn_ask = QPushButton("刷新状态")
+         self.btn_ask.clicked.connect(self.do_ask)
+-        self.btn_all = QPushButton("下发全部")
+-        self.btn_all.clicked.connect(self.send_all)
+-        self.btn_capture = QPushButton("当前位置设为回位点")
+-        self.btn_capture.clicked.connect(self.capture_position)
+-        # 参数持久化（2026-11-10）：改完参数发 SAVE 写进车端 flash，断电不丢，
+-        # 不再需要为了留住一组整定值去接 ST-Link 重烧。
+-        self.btn_save = QPushButton("保存到车端")
+-        self.btn_save.setToolTip("把车端当前 22 项参数写入 STM32 内部 flash（需车静止）")
+-        self.btn_save.clicked.connect(self.do_save)
+-        self.btn_load = QPushButton("从车端读回")
+-        self.btn_load.setToolTip("用 flash 里已保存的一组覆盖车端当前参数")
+-        self.btn_load.clicked.connect(self.do_load)
+-        self.btn_def = QPushButton("恢复出厂值")
+-        self.btn_def.setToolTip("只在车端 RAM 里恢复编译默认值，不覆盖已保存记录")
+-        self.btn_def.clicked.connect(self.do_def)
+-        self.save_state = QLabel("参数：未同步")
+-        self.btn_new_record = QPushButton("开始新录制")
+-        self.btn_new_record.clicked.connect(self.start_new_recording)
+-        self.btn_stop_record = QPushButton("停止录制")
+-        self.btn_stop_record.clicked.connect(self.stop_recording)
+-        top.addWidget(self.status); top.addStretch()
+-        top.addWidget(self.record_status)
+-        top.addWidget(self.btn_new_record); top.addWidget(self.btn_stop_record)
+-        top.addWidget(self.btn_conn); top.addWidget(self.btn_ask)
+-        top.addWidget(self.btn_all); top.addWidget(self.btn_capture)
+-        top.addWidget(self.btn_save); top.addWidget(self.btn_load); top.addWidget(self.btn_def)
+-        top.addWidget(self.save_state)
++        top.addWidget(self.status, 1)
++        top.addWidget(self.btn_conn)
++        top.addWidget(self.btn_ask)
+         outer.addLayout(top)
+-
+-        # ---- hybrid 方案标识（静态文案；固件 PAR 回显暂不带方案号，不改 BLE 协议）----
+-        scheme_row = QHBoxLayout()
+-        self.scheme_label = QLabel(SCHEME1_BANNER)
+-        self.scheme_label.setStyleSheet("color:#6a1b9a; font-weight:bold;")
+-        scheme_row.addWidget(self.scheme_label)
+-        self.scheme_note = QLabel(SCHEME1_BANNER_SUB)
+-        self.scheme_note.setStyleSheet("color:#616161;")
+-        self.scheme_note.setWordWrap(True)
+-        scheme_row.addWidget(self.scheme_note, 1)
+-        outer.addLayout(scheme_row)
+-
+-        steering = QHBoxLayout()
+-        self.turn_enable = QCheckBox("启用遥控（前后/转向）")
+-        self.turn_enable.toggled.connect(lambda checked: self.stop_motion() if not checked else None)
++        self.tabs = QTabWidget()
++        outer.addWidget(self.tabs, 1)
++        motion_page, tuning_page, diagnostics_page = QWidget(), QWidget(), QWidget()
++        motion, tuning, diagnostics = QVBoxLayout(motion_page), QVBoxLayout(tuning_page), QVBoxLayout(diagnostics_page)
++        self.tabs.addTab(motion_page, "运动与曲线")
++        self.tabs.addTab(tuning_page, "参数设置")
++        self.tabs.addTab(diagnostics_page, "记录与诊断")
++        self.tabs.currentChanged.connect(lambda _index: self.stop_motion())
++
++        drive_group = QGroupBox("前后运动")
++        drive = QGridLayout(drive_group)
++        self.turn_enable = QCheckBox("启用遥控")
++        self.turn_enable.toggled.connect(self._remote_toggle)
+         self.turn_enable.setEnabled(False)
++        self.forward_strength = QDoubleSpinBox()
++        self.forward_strength.setDecimals(1)
++        self.forward_strength.setRange(1.0, 55.0)
++        self.forward_strength.setSingleStep(1.0)
++        self.forward_strength.setValue(8.0)
++        self.forward_strength.setSuffix(" mm/s")
++        self.forward_strength.setToolTip("按住期间持续发送速度指令；松开后保持停车位置。")
++        self.forward_strength.setEnabled(False)
++        self.forward_button = QPushButton("按住前进")
++        self.backward_button = QPushButton("按住后退")
++        self.turn_stop = QPushButton("停止 / 驻车")
++        self.turn_stop.setStyleSheet("background:#c62828;color:white;font-weight:bold;")
++        self.turn_stop.clicked.connect(self.stop_motion)
++        for button, direction in ((self.forward_button, 1), (self.backward_button, -1)):
++            button.pressed.connect(lambda d=direction: self.start_forward(d))
++            button.released.connect(self.stop_forward)
++        for button in (self.forward_button, self.turn_stop, self.backward_button):
++            button.setMinimumHeight(52)
++        drive.addWidget(self.turn_enable, 0, 0)
++        drive.addWidget(QLabel("运动速度"), 0, 1)
++        drive.addWidget(self.forward_strength, 0, 2)
++        drive.addWidget(self.forward_button, 1, 0)
++        drive.addWidget(self.turn_stop, 1, 1)
++        drive.addWidget(self.backward_button, 1, 2)
++        self.jog_apply_status = QLabel("等待连接与实时数据")
++        self.jog_apply_status.setWordWrap(True)
++        self.motion_mode_label = QLabel("车端模式：未确认")
++        self.motion_mode_label.setWordWrap(True)
++        self.turn_label = QLabel("松手停止；失焦或通信超时撤销运动")
++        self.turn_label.setWordWrap(True)
++        drive.addWidget(self.jog_apply_status, 2, 0, 1, 3)
++        drive.addWidget(self.motion_mode_label, 3, 0, 1, 3)
++        drive.addWidget(self.turn_label, 4, 0, 1, 3)
++        motion.addWidget(drive_group)
++
++        steering_group = QGroupBox("转向")
++        steering = QHBoxLayout(steering_group)
+         self.turn_strength = QSpinBox()
+         self.turn_strength.setRange(5, 300)
+         self.turn_strength.setValue(150)
+-        self.turn_strength.setSuffix(" Hz 差速")
+-        self.turn_reverse = QCheckBox("转向反向")
+-        self.turn_left = QPushButton("按住左转")
+-        self.turn_right = QPushButton("按住右转")
+-        self.turn_stop = QPushButton("停止运动（平滑回正）")
++        self.turn_strength.setSuffix(" Hz")
++        self.turn_left, self.turn_right = QPushButton("按住左转"), QPushButton("按住右转")
+         for button, direction in ((self.turn_left, -1), (self.turn_right, 1)):
+             button.pressed.connect(lambda d=direction: self.start_turn(d))
+             button.released.connect(self.stop_turn)
+-        self.turn_stop.clicked.connect(self.stop_motion)
+-        self.turn_label = QLabel("转向未启用；首次架空确认方向")
+-        for w in (self.turn_enable, self.turn_strength, self.turn_reverse,
+-                  self.turn_left, self.turn_right, self.turn_stop, self.turn_label):
+-            steering.addWidget(w)
+-        outer.addLayout(steering)
+-        driving = QHBoxLayout()
+-        self.forward_strength = QDoubleSpinBox()
+-        self.forward_strength.setDecimals(1)
+-        self.forward_strength.setRange(0.5, 2.0)
+-        self.forward_strength.setSingleStep(0.1)
+-        self.forward_strength.setValue(2.0)
+-        # 档位换算：车端速度目标 = 档位/2 × 10 counts/50ms，档位 2.0 即满速 10 counts/50ms
+-        self.forward_strength.setSuffix(" 档（≈×4 counts/50ms）")
+-        self.forward_strength.setToolTip("档位不是角度。车端把档位/2×8 counts/50ms 作为速度目标，"
+-                                         "倾角由速度闭环生成并限制在 0.9° 以内。")
+-        self.forward_strength.setEnabled(False)
+-        self.forward_reverse = QCheckBox("前后反向")
+-        self.forward_button = QPushButton("按住前进")
+-        self.backward_button = QPushButton("按住后退")
+-        for button, direction in ((self.forward_button, 1), (self.backward_button, -1)):
+-            button.setEnabled(False)
+-            button.pressed.connect(lambda d=direction: self.start_forward(d))
+-            button.released.connect(self.stop_forward)
+-        for w in (QLabel("前后速度"), self.forward_strength, self.forward_reverse,
+-                  self.forward_button, self.backward_button):
+-            driving.addWidget(w)
+-        driving.addWidget(QLabel("按住给速度指令；车端闭环生成倾角≤1°，松开按加速度回零"))
+-        self.motion_mode_label = QLabel("车端模式：未确认")
+-        driving.addWidget(self.motion_mode_label)
+-        driving.addStretch()
+-        outer.addLayout(driving)
+-        self.jog_apply_status = QLabel("前后需速度闭环固件（MOTION=2）；等待车端确认")
+-        self.jog_apply_status.setWordWrap(True)
+-        outer.addWidget(self.jog_apply_status)
+-
+-        # ---- O 快速调整：紧贴运动控制区，不用滚到参数行也能改平衡目标角 ----
+-        o_group = QGroupBox("O 快速调整")
++        steering.addWidget(self.turn_left)
++        steering.addWidget(self.turn_right)
++        steering.addWidget(QLabel("转向强度"))
++        steering.addWidget(self.turn_strength)
++        steering.addStretch()
++        motion.addWidget(steering_group)
++
++        actions = QHBoxLayout()
++        self.btn_all = QPushButton("下发全部待调参数")
++        self.btn_all.clicked.connect(self.send_all)
++        self.btn_capture = QPushButton("以当前位置驻车")
++        self.btn_capture.clicked.connect(self.capture_position)
++        self.btn_save = QPushButton("保存车端当前参数")
++        self.btn_save.clicked.connect(self.do_save)
++        self.btn_load = QPushButton("载入已保存参数")
++        self.btn_load.clicked.connect(self.do_load)
++        self.btn_def = QPushButton("恢复固件默认参数")
++        self.btn_def.clicked.connect(self.do_def)
++        self.save_state = QLabel("参数：未同步")
++        for widget in (self.btn_all, self.btn_capture, self.btn_save, self.btn_load, self.btn_def):
++            actions.addWidget(widget)
++        tuning.addLayout(actions)
++        tuning.addWidget(self.save_state)
++        self.scheme_label = QLabel(SCHEME1_BANNER)
++        self.scheme_note = QLabel(SCHEME1_BANNER_SUB)
++        self.scheme_note.setWordWrap(True)
++        tuning.addWidget(self.scheme_label)
++        tuning.addWidget(self.scheme_note)
++        directions = QHBoxLayout()
++        self.forward_reverse = QCheckBox("前后方向反转")
++        self.turn_reverse = QCheckBox("转向方向反转")
++        directions.addWidget(self.forward_reverse)
++        directions.addWidget(self.turn_reverse)
++        directions.addStretch()
++        tuning.addLayout(directions)
++        o_group = QGroupBox("平衡点微调")
+         o_row = QHBoxLayout(o_group)
+-        self.o_quick_label = QLabel("当前 O：--")
+-        self.o_quick_label.setMinimumWidth(110)
+-        self.o_quick_label.setStyleSheet("color:#1565c0; font-weight:bold;")
+-        self.o_quick_label.setToolTip("与参数行 O 实时同步；下面的按钮改完也会回写参数行")
++        self.o_quick_label = QLabel("待调 O：--")
+         o_row.addWidget(self.o_quick_label)
+-        # O 安全提示（scheme 1 下 O 是唯一平衡基准，上电回闪存值）
+-        self.o_safety = QLabel("上电后必须重新读 ? 确认 O；改动 ≤0.3°/次")
+-        self.o_safety.setStyleSheet("color:#c62828; font-weight:bold;")
+-        self.o_safety.setToolTip("烧录/重启后 O 回到闪存值，可能与当前摆放面不符；"
+-                                 "每次只改 0.1~0.3°，改完点 ? 看车端回显。")
+-        o_row.addWidget(self.o_safety)
+-        for label, delta in (("-0.3", -0.3), ("-0.1", -0.1), ("+0.1", 0.1), ("+0.3", 0.3)):
+-            btn = QPushButton(label)
+-            btn.setFixedWidth(50)
+-            btn.clicked.connect(lambda _checked=False, d=delta: self.o_quick_delta(d))
+-            o_row.addWidget(btn)
+-        self.btn_o_set4 = QPushButton("设为 4.00")
+-        self.btn_o_set4.clicked.connect(lambda: self.o_quick_apply(4.0))
+-        o_row.addWidget(self.btn_o_set4)
+-        o_row.addWidget(QLabel("指定"))
++        for label, delta in (("−0.1°", -0.1), ("+0.1°", 0.1)):
++            button = QPushButton(label)
++            button.clicked.connect(lambda _checked=False, d=delta: self.o_quick_delta(d))
++            o_row.addWidget(button)
+         self.o_quick_spin = QDoubleSpinBox()
+         self.o_quick_spin.setDecimals(2)
+-        self.o_quick_spin.setSingleStep(0.01)
+-        self.o_quick_spin.setRange(-10000.0, 10000.0)
+-        self.o_quick_spin.setValue(4.00)
++        self.o_quick_spin.setRange(-10000, 10000)
++        self.o_quick_spin.setSingleStep(.01)
+         o_row.addWidget(self.o_quick_spin)
+-        self.btn_o_apply = QPushButton("应用")
++        self.btn_o_apply = QPushButton("应用 O")
+         self.btn_o_apply.clicked.connect(lambda: self.o_quick_apply(None))
+         o_row.addWidget(self.btn_o_apply)
+-        o_row.addStretch()
+-        outer.addWidget(o_group)
+-
+-        # 左右分栏：左列=参数+日志，右列=实时三线图
+-        hsplit = QHBoxLayout()
+-        outer.addLayout(hsplit)
+-
+-        left = QVBoxLayout()
++        tuning.addWidget(o_group)
+         grid = QGridLayout()
+         self.ctrl = {}
+         spec_by_cmd = dict({p[0]: p for p in PARAMS}, **{p[0]: p for p in RAM_CMDS})
+@@ -583,6 +572,8 @@
+                 invalid = cmd in SCHEME1_INVALID
+                 ram_only = cmd in ram_cmds
+                 lab = QLabel(f"{cmd} {disp}" + ("（scheme1 不生效）" if invalid else ""))
++                lab.setWordWrap(True)
++                lab.setMaximumWidth(300)
+                 lab.setToolTip(f"命令 {cmd} {name}  [{lo}~{hi}{unit}]" + (
+                     "  · hybrid 下不参与控制；保留发送能力以兼容 scheme 0" if invalid else
+                     ("  · 两字母 RAM-only 命令：不随 ? 回显、不写 flash/CSV" if ram_only else "")))
+@@ -610,12 +601,6 @@
+                 grid.addWidget(sl, row, 2)
+                 grid.addWidget(car, row, 3)
+                 grid.addWidget(cmt, row, 4)
+-                if cmd == "O":
+-                    o_warn = QLabel("上电后必须重新读 ? 确认 O；改动 ≤0.3°/次")
+-                    o_warn.setStyleSheet("color:#c62828; font-weight:bold;")
+-                    o_warn.setToolTip("O 是唯一平衡基准；烧录/重启后回闪存值，可能与当前摆放面不符。"
+-                                      "每次只改 0.1~0.3°，改完点 ? 看车端回显。")
+-                    grid.addWidget(o_warn, row, 5)
+                 self.ctrl[cmd] = {"box": box, "sl": sl, "dec": dec,
+                                   "lo": lo, "hi": hi, "cmt": cmt, "car": car,
+                                   "scale": scale, "dflt": dflt, "ram_only": ram_only}
+@@ -633,18 +618,17 @@
+         params_scroll.setFrameShape(QFrame.NoFrame)
+         params_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+         params_scroll.setWidget(params_widget)
+-        left.addWidget(params_scroll, 1)
++        tuning.addWidget(params_scroll, 1)
+ 
+         # ---- 预设按钮（hybrid 适配）：只发已有文本命令，末尾自动 ? 回读 ----
+         preset_group = QGroupBox("预设（点一下 = 顺序下发文本命令，末尾自动 ? 回读）")
+-        preset_row = QHBoxLayout(preset_group)
+-        for preset_name, preset_items in PRESETS:
++        preset_row = QGridLayout(preset_group)
++        for preset_index, (preset_name, preset_items) in enumerate(PRESETS):
+             btn = QPushButton(preset_name)
+             btn.setToolTip("发送：" + " ".join(f"{c} {v:g}" for c, v in preset_items) + " ，然后发 ? 回读")
+             btn.clicked.connect(lambda _checked=False, pn=preset_name: self.apply_preset(pn))
+-            preset_row.addWidget(btn)
+-        preset_row.addStretch()
+-        left.addWidget(preset_group)
++            preset_row.addWidget(btn, preset_index // 3, preset_index % 3)
++        tuning.addWidget(preset_group)
+ 
+         # 批量文本参数：允许直接粘贴
+         # P=850 D=10 O=-0.05 ... 或每行一个“P 850”。
+@@ -660,19 +644,22 @@
+         self.btn_parse_batch.clicked.connect(self.apply_pasted_params)
+         batch_layout.addWidget(self.batch_input, 1)
+         batch_layout.addWidget(self.btn_parse_batch)
+-        left.addWidget(batch_group)
+-
+-        lg = QGroupBox("设备回显 / 遥测")
+-        lv = QVBoxLayout(lg)
++        tuning.addWidget(batch_group)
++
++        record_row = QHBoxLayout()
++        self.record_status = QLabel("录制：准备中")
++        self.btn_new_record = QPushButton("开始新录制")
++        self.btn_new_record.clicked.connect(self.start_new_recording)
++        self.btn_stop_record = QPushButton("停止录制")
++        self.btn_stop_record.clicked.connect(self.stop_recording)
++        record_row.addWidget(self.record_status, 1)
++        record_row.addWidget(self.btn_new_record)
++        record_row.addWidget(self.btn_stop_record)
++        diagnostics.addLayout(record_row)
+         self.log = QTextEdit()
+         self.log.setReadOnly(True)
+         self.log.setLineWrapMode(QTextEdit.NoWrap)
+-        self.log.setMinimumHeight(110)
+-        self.log.setMaximumHeight(260)
+-        lv.addWidget(self.log)
+-        left.addWidget(lg, 0)
+-        hsplit.addLayout(left, 0)
+-
++        diagnostics.addWidget(self.log, 1)
+         # 右侧：三线叠加图（图占满右列，不被参数压扁）
+         if _MPL_OK:
+             from PyQt5.QtCore import QTimer
+@@ -718,7 +705,7 @@
+             self._hover_annot.figure.canvas.mpl_connect(
+                 "motion_notify_event", self.on_plot_hover)
+             right.addWidget(self.canvas, 1)
+-            hsplit.addLayout(right, 1)
++            motion.addLayout(right, 1)
+             self.ax.set_ylabel("角度 °")
+             self.ax.legend(loc="lower left", fontsize=8)
+             self.ax.grid(True, alpha=.3)
+@@ -727,11 +714,11 @@
+             self._plot_timer.timeout.connect(self.refresh_plot)
+             self._plot_timer.start(100)
+         else:
+-            hsplit.addWidget(QLabel("(未安装 matplotlib，实时图禁用)"))
++            motion.addWidget(QLabel("(未安装 matplotlib，实时图禁用)"))
+ 
+         scr = QApplication.primaryScreen().availableGeometry()
+-        self.resize(min(1500, scr.width() - 60), min(950, scr.height() - 80))
+-        self.setMinimumSize(980, 620)
++        self.resize(min(1200, scr.width() - 60), min(850, scr.height() - 80))
++        self.setMinimumSize(900, 620)
+ 
+     # ---------- CSV ----------
+     def open_csv(self):
+@@ -1030,6 +1017,8 @@
+             if len(parts) >= 9:
+                 try:
+                     self._car_rx_bytes = int(parts[8])
++                    self._car_speed = int(parts[3]) / 1000.0
++                    self._car_lean = int(parts[5]) / 100.0 - self.car_param_val.get("O", 0.0)
+                 except ValueError:
+                     pass
+             if self.fast_f:
+@@ -1038,6 +1027,7 @@
+                     self.fast_f.flush()
+                 except Exception:
+                     pass
++            self._refresh_motion_controls()
+             return
+         # 解析固件 "?" 回显：PAR: P=900.00 D=9.0 O=-2.00 ... -> 同步到面板初值
+         if s.startswith("PAR:"):
+@@ -1045,8 +1035,8 @@
+             caps = s.split()
+             self._turn_supported = "TURN=1" in caps or "TURN=2" in caps
+             self._motion_closed_loop = "MOTION=2" in caps
+-            # 前后只在速度闭环固件上启用：旧 MOVE=5 是开环死倾角，接口值含义不同，不能复用。
+-            self._move_supported = self._motion_closed_loop
++            # 主界面前后使用 SP；旧 ^ 档位通路不再复用。
++            self._move_supported = any(c.startswith("SP=") for c in caps) and any(c.startswith("MS=") for c in caps)
+             # 固件版本标记（FW=yyyyMMdd）：用于一眼确认"面板与固件是否同一版"
+             fw = next((c.split("=", 1)[1] for c in caps if c.startswith("FW=")), "")
+             self._firmware_tag = fw or "未知"
+@@ -1058,27 +1048,23 @@
+             saved = next((c.split("=", 1)[1] for c in caps if c.startswith("SAVED=")), "")
+             self._update_saved_state(saved)
+             fw_suffix = f" · FW={self._firmware_tag}"
+-            if self._motion_closed_loop:
+-                self.motion_mode_label.setText("车端：速度闭环前后就绪" + fw_suffix)
+-            elif "MOVE=5" in caps:
+-                self.motion_mode_label.setText("车端：旧开环倾角固件，前后已禁用" + fw_suffix
+-                                               + "（需重烧 2026-11-06 之后的固件）")
+-            else:
+-                self.motion_mode_label.setText("前后需速度闭环固件（MOTION=2）；当前仅转向" + fw_suffix)
+-            self.motion_mode_label.setStyleSheet(
+-                "" if self._motion_closed_loop else "color:#c45100;")
++            self.motion_mode_label.setText(("速度控制就绪 · 松手驻车" if self._move_supported
++                                                 else "固件未回显 SP/MS，前后暂不可用") + fw_suffix)
++            self.motion_mode_label.setStyleSheet("" if self._move_supported else "color:#c45100;")
+             self.turn_strength.setMaximum(300 if "TURN=2" in caps else 100)
+             self.forward_strength.setEnabled(self._move_supported)
+             self.forward_button.setEnabled(self._move_supported)
+             self.backward_button.setEnabled(self._move_supported)
+-            self.turn_enable.setEnabled(self._turn_supported)
+-            if not self._turn_supported:
++            self.turn_enable.setEnabled(self._turn_supported or self._move_supported)
++            if not (self._turn_supported or self._move_supported):
+                 self.turn_enable.setChecked(False)
+             if not self._move_supported:
+                 self._forward_value = 0
+             if not self.turn_enable.isChecked():
+                 self.stop_motion()
+             self.apply_param_echo(s)
++            speed_limit = max(1.0, min(55.0, self.car_param_val.get("MS", 30.0) * 20.0 / 10.8))
++            self.forward_strength.setMaximum(speed_limit)
+             self._refresh_motion_controls()
+             return
+         ack = re.fullmatch(r"([A-Za-z])=([-+]?[0-9]*\.?[0-9]+)\s+OK", s)
+@@ -1326,7 +1312,7 @@
+         except (KeyError, ValueError):
+             self.o_quick_label.setText("当前 O：--")
+             return
+-        self.o_quick_label.setText(f"当前 O：{v:.2f}°")
++        self.o_quick_label.setText(f"待调 O：{v:.2f}°")
+ 
+     def o_quick_delta(self, delta):
+         try:
+@@ -1336,7 +1322,8 @@
+         self.o_quick_apply(base + delta)
+ 
+     def o_quick_apply(self, target):
+-        """按钮/微调框统一入口：先回写参数行，再走「^ 0,0 → O <v>」。"""
++        """应用平衡点之前先撤销运动。"""
++        self.stop_motion()
+         info = self.ctrl["O"]
+         if target is None:
+             target = self.o_quick_spin.value()
+@@ -1358,7 +1345,8 @@
+         self.run_coro(self._o_quick_sequence(target), f"O {target:.2f}")
+ 
+     async def _o_quick_sequence(self, target):
+-        # 硬件门控：改 O 之前必须先发 ^ 0,0，否则车端静默丢弃 O 命令
++        await self.ble.send("SP 0")
++        # 兼容旧手动控制的归零门控。
+         if not await self.ble.send("^ 0,0"):
+             self.status.setText("O 调整失败：^ 0,0 未送达")
+             return
+@@ -1448,70 +1436,86 @@
+         return (self._move_supported and bool(self.ble.client and self.ble.client.is_connected)
+                 and time.monotonic()-self._last_telemetry<1.5)
+ 
++    def _remote_toggle(self, checked):
++        if not checked:
++            self.stop_motion()
++        self._refresh_motion_controls()
++
+     def _refresh_motion_controls(self):
+-        ready=self._forward_ready()
++        ready = self._forward_ready() and self.turn_enable.isChecked()
+         self.forward_button.setEnabled(ready)
+         self.backward_button.setEnabled(ready)
+         self.forward_strength.setEnabled(self._move_supported)
++        turn_ready = (self._turn_supported and self.turn_enable.isChecked()
++                      and bool(self.ble.client and self.ble.client.is_connected)
++                      and time.monotonic()-self._last_telemetry < 1.5)
++        self.turn_left.setEnabled(turn_ready)
++        self.turn_right.setEnabled(turn_ready)
+         if not self._move_supported:
+-            text="前后需速度闭环固件（MOTION=2）；旧开环倾角版本不启用"
+-        elif not ready:
+-            text="等待连接与实时遥测；前后请求会撤销"
++            text = "等待支持速度指令的固件回显"
++        elif not self._forward_ready():
++            text = "等待连接与实时数据"
+         else:
+-            gear=self.forward_strength.value()
+-            text=(f"速度档 {gear:.1f}（≈{gear*4:.1f} counts/50ms）· 实测速度 {self._car_speed:.1f}"
+-                  f" · 车端倾角 {self._car_lean:+.2f}°（上限0.9°）· 速度环恢复 {self._manual_resume:.0%}")
++            hold = "开启" if self.car_param_val.get("X", 0) > .0001 else "关闭"
++            text = (f"实测速度 {(-self._car_speed * 20 / 10.8):+.1f} mm/s · "
++                    f"倾角偏置 {self._car_lean:+.2f}° · 位置保持{hold} · "
++                    f"速度死区 {self.car_param_val.get('J', 0):g}")
+         self.jog_apply_status.setText(text)
+-        self.jog_apply_status.setStyleSheet("color:#1565c0;" if ready else "color:#c45100;")
++        self.jog_apply_status.setStyleSheet("color:#1565c0;" if ready else "color:#616161;")
+ 
+     def start_forward(self, direction):
+         if not (self.turn_enable.isChecked() and self._forward_ready()):
+-            self.turn_label.setText("需启用遥控并保持速度闭环固件（MOTION=2）的实时遥测")
+-            return
+-        if self.forward_reverse.isChecked(): direction=-direction
+-        self._forward_value=direction*self.forward_strength.value()
+-        self.turn_label.setText(
+-            f"速度档 {self._forward_value:+.1f}（≈{abs(self._forward_value)*4:.1f} counts/50ms）；松开回零")
++            return
++        if self.forward_reverse.isChecked():
++            direction = -direction
++        self._forward_value = direction * self.forward_strength.value() * 10.8 / 20.0
++        self.turn_label.setText("前进中，松手停止" if direction > 0 else "后退中，松手停止")
+         self.turn_tick(force=True)
+ 
+     def stop_forward(self):
+-        self._forward_value=0
+-        self._turn_zero_pending=True
++        self._forward_value = 0
++        self._turn_zero_pending = True
+         self.turn_tick(force=True)
+-        self.turn_label.setText("速度指令回零；倾角按速率释放后交回驻车")
++        self.turn_label.setText("速度指令回零，保持停车位置")
+ 
+     def stop_motion(self):
+-        self._forward_value=0
++        self._forward_value = 0
+         self.stop_turn()
+-        self.turn_label.setText("撤销两轴请求，速度指令回零，直立控制继续")
++        self.turn_label.setText("已撤销运动请求，平衡控制继续")
+ 
+     def motion_command(self):
+-        if self._move_supported:
+-            return f"^ {self._turn_value:g},{self._forward_value:g}"
+-        return f"V {self._turn_value}"
++        # 接口 SP<0 前进、SP>0 后退；按钮数值已按 mm/s 换算为 count/50ms。
++        return f"SP {-self._forward_value:.3f}"
+ 
+     def stop_turn(self):
+         self._turn_zero_pending = True
+         self._turn_value = 0
+-        self.turn_label.setText("停止转向（直立控制继续）")
+         self.turn_tick(force=True)
++
++    async def _send_motion(self):
++        # 每次写入前读取最新请求；停止不会排在旧运动快照后面。
++        if self._move_supported:
++            if not await self.ble.send(self.motion_command):
++                return
++        if self._turn_supported:
++            await self.ble.send(lambda: f"V {self._turn_value:g}")
+ 
+     def turn_tick(self, force=False):
+         self._refresh_motion_controls()
+         connected = bool(self.ble.client and self.ble.client.is_connected)
+         if not connected or time.monotonic()-self._last_telemetry >= 1.5:
+-            if self._forward_value or self._turn_value: self.stop_motion()
+-            self._turn_value = 0
+-            self._forward_value = 0
++            if self._forward_value or self._turn_value:
++                self._turn_zero_pending = True
++            self._turn_value = self._forward_value = 0
+             self.turn_enable.setChecked(False)
+-        if not connected or not self.ble.loop or not self._turn_supported:
+-            return
+-        if self._turn_future and not self._turn_future.done(): return
+-        if not self._turn_value and not self._forward_value and not force and not self._turn_zero_pending: return
++        if not connected or not self.ble.loop or not (self._turn_supported or self._move_supported):
++            return
++        if self._turn_future and not self._turn_future.done():
++            return
++        if not self._turn_value and not self._forward_value and not force and not self._turn_zero_pending:
++            return
+         self._turn_zero_pending = False
+-        # One in-flight write; no queue of old movement commands.
+-        self._turn_future = asyncio.run_coroutine_threadsafe(
+-            self.ble.send(self.motion_command), self.ble.loop)
++        self._turn_future = asyncio.run_coroutine_threadsafe(self._send_motion(), self.ble.loop)
+ 
+     def eventFilter(self, obj, event):
+         if event.type() == QEvent.ApplicationDeactivate:

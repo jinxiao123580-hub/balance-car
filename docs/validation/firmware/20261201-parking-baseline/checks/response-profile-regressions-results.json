@@ -1,0 +1,31 @@
+{
+  "tau_s": 0.05,
+  "position_kp": 0.1,
+  "position_speed_limit": 5.0,
+  "position_angle_limit_at_K01_deg": 0.5,
+  "compiled_baseline": {
+    "P": 600,
+    "D": 2,
+    "O": 2,
+    "Z": 0,
+    "L": 9999,
+    "S": 100,
+    "B": 1000,
+    "H": 40,
+    "R": 0.1,
+    "K": 0.1,
+    "I": 0,
+    "N": 3,
+    "W": 50,
+    "J": 0.5,
+    "E": 0,
+    "X": 0.1,
+    "Y": 5,
+    "M": 0.1,
+    "F": 5,
+    "G": 10,
+    "T": 0,
+    "U": 0
+  },
+  "scope": "host behavior and persistence only; vehicle stability unverified"
+}

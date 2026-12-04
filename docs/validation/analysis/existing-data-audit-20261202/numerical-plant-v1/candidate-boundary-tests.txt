@@ -1,0 +1,7 @@
+test_frozen_old_runtime_still_reproduces_float_wrapper_leak (test_physical_numeric_boundary.NumericBoundaryTests.test_frozen_old_runtime_still_reproduces_float_wrapper_leak) ... ok
+test_physical_state_is_plain_float_while_firmware_outputs_keep_native_precision (test_physical_numeric_boundary.NumericBoundaryTests.test_physical_state_is_plain_float_while_firmware_outputs_keep_native_precision) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 3.625s
+
+OK

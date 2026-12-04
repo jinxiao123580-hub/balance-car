@@ -1,0 +1,13 @@
+{
+  "source_sha256": {
+    "control/attitude.cpp": "a1f6c0b8449f706616e2970966874256bcae3144c74e4d6d53e196783f9bb63a",
+    "control/attitude.h": "d7f2bfe38707cff6bac38c1bc289dccca3d6458eac28d6720b4d6aebc4d19c7b",
+    "core/cfg.h": "a64fed89ef578317bb06c01743c25aa4bd7d35df0fc2f0e6f4493683df973025"
+  },
+  "artifacts": {
+    "black_f407zg/firmware.bin": "4095b0ee0724b640c0423f0a06db550a0376856e69fb864cdf840d49435b265e",
+    "black_f407zg/firmware.elf": "c734d83d0d701d064d8525270d6cb4c1ba5a6fec844bab15a75b187468e41eb9",
+    "wsc/firmware.bin": "91a82e1c2f9aeb0e123c3d6d995776d89da712f4a45a56a9f45cf132bb15b8c8",
+    "wsc/firmware.elf": "3e546d7805c20c0de99c126a713234ff51e11d506280d92ab79f93966149e8e9"
+  }
+}

@@ -1,0 +1,28 @@
+D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\docs\validation\firmware\20261201-panel-50mm\pid_step\firmware.elf  :
+section               size        addr
+.isr_vector            392   134217728
+.text                73648   134218128
+.rodata              14760   134291776
+.ARM.extab               0   134306536
+.ARM                     8   134306536
+.preinit_array           0   134306544
+.init_array             40   134306544
+.fini_array             20   134306584
+.data                  884   536870912
+.bss                  7444   536871800
+.noinit                  0   536879244
+._user_heap_stack     1540   536879244
+.ARM.attributes         48           0
+.comment                57           0
+.debug_line           3305           0
+.debug_line_str        299           0
+.debug_info           4304           0
+.debug_abbrev         1200           0
+.debug_aranges         352           0
+.debug_str            2831           0
+.debug_frame           780           0
+.debug_loclists       2615           0
+.debug_rnglists        193           0
+Total               114720
+
+

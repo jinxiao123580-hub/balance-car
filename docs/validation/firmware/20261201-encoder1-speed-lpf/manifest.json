@@ -1,0 +1,37 @@
+{
+  "status": "compiled_unflashed_experimental",
+  "environment": "pid_step",
+  "profile": 9,
+  "firmware": "20261201V",
+  "encoder_feedback": 1,
+  "speed_estimator": "encoder1 single LPF alpha=.4; no PID IMU prediction or Kalman correction",
+  "artifacts": {
+    "firmware.bin": "48eebcceefe55de35a765a9d482b9eb18de8e098bd5601c31e8233d0ad7174b2",
+    "firmware.elf": "237a57903f7ae82f12aec8b1f6088fb0961e02535b655b79b3d364f5a39b0e34",
+    "firmware.hex": "d8911b24c1cd55aed3c04a52f30e28664a9f757640804a5bee48257b0dc1036a"
+  },
+  "sources": {
+    "software/firmware/platformio.ini": "08bbfb2b1670e22ae57a96a9fa7c729c8008a3c60d184385d72df02f8d5bfd05",
+    "software/firmware/src/control/speed_est.cpp": "f0fe3007e052c9a5027e89b319e7f070573ec6429bd693d257cd9a129516ea10",
+    "software/firmware/src/control/speed_est.h": "824cd84e31e4cb24eb9af4a3bba950ca98d60c49771cefcafbff190d08d1748a",
+    "software/firmware/src/control/step_pid.h": "bb397031c13c5b3a1aae679f96960b7b523a441a2795fcaa00449669759800de",
+    "software/firmware/src/control/balance.cpp": "ba30fff371c170fc7688cfdd02860d2a5a344b9a4e7a989191fa07ba7e5ed1be",
+    "software/firmware/src/control/cascade.cpp": "d318a12646bc60f0bf7c4935f549845782917c33726622882f57d33953da93a2",
+    "software/firmware/src/remote/position_jog.cpp": "37ecd0e6ffc8efad44030f09fc3033a3dbc7ff54891cc1b4f81da3a65300d341",
+    "software/firmware/src/remote/position_jog.h": "da8536fd1f375302b2d7aad61519abb3549b675e8373f54c0c479860de731196",
+    "software/firmware/src/panel/cmd.cpp": "0006528e7a52453aa83810bb8786ca00b3442c8d18e299afa166ae0eae28c962",
+    "software/firmware/src/panel/telemetry.cpp": "2b25a08ed976786ad816c2e3d89e8871ee47ae9ddbb0f5abe563680c87387b34",
+    "software/firmware/src/panel/jetson_link.cpp": "8dc1aa167555cb8c6e327e55348a0e8308b58a64ab9d6569b7e64f26f6229310",
+    "software/firmware/src/panel/params.cpp": "ad2f4825ee3f32c961b45f1dcf32324036674acb4e58baacfd0ac02aefef96d1",
+    "software/firmware/src/panel/param_store.h": "67d0b61e77c6cd304abe7009b72a284b86bd74bee8f2f96ff00038558aabdcd9",
+    "software/firmware/test/run_direct_pid_regressions.py": "c88c26e428a000457b5b2120912eda03508e65288c8473ac794530953b63d663",
+    "software/ble-panel/ble_tune_panel.py": "d8607ca5a1b412cbca4b14b82b07eb33875c4e1a5c73836dba5170a6d6f9bb49"
+  },
+  "validation": {
+    "control_behavior_checks": 44,
+    "encoder_speed_checks": 10,
+    "reference_D5_model_checks": 15,
+    "vehicle_D1": "physical validation outstanding; reference model mismatch remains"
+  },
+  "notes": "docs/validation/ENCODER1-SPEED-LPF-20261201.md"
+}

@@ -1,0 +1,12 @@
+test_baseline_first_step_is_exact_original_scalar_comparator (test_joint_observation_model.JointChecks.test_baseline_first_step_is_exact_original_scalar_comparator) ... ok
+test_divergent_channel_is_a_retained_failed_group (test_joint_observation_model.JointChecks.test_divergent_channel_is_a_retained_failed_group) ... ok
+test_future_observed_channels_cannot_enter_free_forecast (test_joint_observation_model.JointChecks.test_future_observed_channels_cannot_enter_free_forecast) ... ok
+test_joint_conditional_matrix_matches_actual_one_step_map (test_joint_observation_model.JointChecks.test_joint_conditional_matrix_matches_actual_one_step_map) ... ok
+test_stabilization_uses_all_three_heads_and_training_coefficients (test_joint_observation_model.JointChecks.test_stabilization_uses_all_three_heads_and_training_coefficients) ... ok
+test_vector_features_are_exact_original_scalar_features (test_joint_observation_model.JointChecks.test_vector_features_are_exact_original_scalar_features) ... ok
+test_weighted_angle_fit_matches_frozen_scalar_solver (test_joint_observation_model.JointChecks.test_weighted_angle_fit_matches_frozen_scalar_solver) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.159s
+
+OK
