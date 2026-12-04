@@ -21,6 +21,9 @@
 #include "control/speed_est.h"
 #include "control/balance.h"
 #include "control/cascade.h"
+// batch3 新增硬件适配（BATCH3_BOARD=0 时两个模块都是空实现，不影响旧板）
+#include "control/driver_enable.h"
+#include "control/power_sense.h"
 #include "remote/remote_control.h"
 #include "remote/manual_pitch.h"
 #include "remote/manual_turn.h"
@@ -30,6 +33,7 @@
 #include "panel/cmd.h"
 #include "panel/telemetry.h"
 #include "panel/diag.h"
+#include "panel/jetson_link.h"
 #include <Wire.h>
 #include <SparkFun_BMI270_Arduino_Library.h>
 #include <HardwareTimer.h>
@@ -59,6 +63,13 @@ uint32_t lastControlUs = 0;
 // 写：loop() 每拍自增/归零；掉拍与倒地保护时强制清 0（重新对齐相位）。读：仅 loop() 的分频判断。
 uint32_t outerLoopDivider = 0;
 
+#if JETSON_UART && JETSON_FRAME_MODE == 1
+// jetsonFrameDivider：Jetson 二进制遥测帧分频（100Hz 外环内再 ÷4 = 25Hz 默认）。
+// 归一化在 sendFrame 处清零，使帧率严格由外环节拍决定，不受 loop 转速影响。
+// 文本模式（JETSON_FRAME_MODE=0）不组帧：D/G 行由 BLE 出口逐字节镜像，无需分频器。
+static uint32_t jetsonFrameDivider = 0;
+#endif
+
 // ============================================================
 // 非阻塞遥测 txBuffer（9600 波特很慢，直接 print 会阻塞 400Hz 控制循环）
 // 方案：sendTelemetry 只把整行写入环形缓冲；loop 末尾按 800B/s 预算 flush。
@@ -76,6 +87,12 @@ uint32_t outerLoopDivider = 0;
 // 任何失败分支统一"停电机 → 清故障 → 延时重试"，绝不带着未知状态进 loop()。
 // ============================================================
 void setup() {
+#if BATCH3_BOARD
+  // ⓪ batch3：setup() **第一条**把两路 EN 锁死在禁能（GPIO 低 → NPN 截止 → ENN 被 20k 上拉高），
+  //   并初始化 ADC（后面"自检通过才使能"要用它判电池电压/采样新鲜度）。
+  control::driverEnableInit();
+  power::begin();
+#endif
   // ① 执行器优先：先把 STEP/DIR/EN 引脚与定时器配置成"停"的安全态。
   // 上电瞬间这些引脚电平不确定，晚一步就可能被噪声驱动而自走。
   control::initMotors();
@@ -89,6 +106,11 @@ void setup() {
   // 后面 TMC/IMU 每个失败分支都要 BTSerial.println 报错——日志通道必须先于它们可用，
   // 否则一旦卡在重试死循环里就完全无法诊断。
   panel::begin();
+#if JETSON_UART
+  // 第二次串口（Jetson 有线链路）：USART2/6/1 由 core/cfg.h 的 JETSON_UART 编译期选择，115200 8N1。
+  // JETSON_UART=0（默认）时本段整体被预处理器剔除，默认 env 与 pid_step 的代码与体积不变。
+  jetson_link::begin();
+#endif
 
 // ③ TMC2209 三种编译模式（由 core/cfg.h 的 TMC_STANDALONE_STEP_DIR 选择）：
 //    STANDALONE：UART 不接，细分/电流/模式由板上拨码与 VREF 硬件决定 → 只打印一条说明；
@@ -228,6 +250,31 @@ void setup() {
   // 网页会忽略这一行表头
   // 给网页/上位机画图用的 CSV 表头（固件自己不解析，网页端会忽略这一行）。
   BTSerial.println("time_ms,fused_speed,speed_direct_hz");
+#if BATCH3_BOARD
+  // ⑧ batch3 使能闸门：硬件合同要求"上电禁能 → 自检通过才使能"。
+  //   自检 = IMU 三步握手全过（失败会一直重试）+ 参数/编码器基准就绪 + 电源采样合格
+  //   （连续 ≥3 个 V/I 同时有效样本、最近有效样本 ≤100ms、无过流/欠压条件、无已确认故障）。
+  {
+    const uint32_t enT0 = millis();
+    while ((uint32_t)(millis() - enT0) < BATCH3_ENABLE_DELAY_MS) {
+      power::poll();
+      delay(2);
+    }
+  }
+  if (!control::driverFaultLatched() && power::selfCheck()) {
+    control::driverEnableSet(true);   // STEP 仍停止，功率级只"待命"
+    BTSerial.print("BATCH3 EN=ON Vbat=");
+    BTSerial.print(power::sample().voltage, 2);
+    BTSerial.print(" I=");
+    BTSerial.print(power::sample().current, 3);
+    BTSerial.println(power::calibrationStored() ? " CAL=flash(v2)" : " CAL=nominal(UNCALIBRATED)");
+  } else {
+    BTSerial.print("BATCH3 EN=OFF self-check failed Vbat=");
+    BTSerial.print(power::sample().voltage, 2);
+    BTSerial.print(" fault=");
+    BTSerial.println(control::driverFaultName(control::driverFaultCode()));
+  }
+#endif
   // ⑦ 时间基准必须最后一句：若提前设置，setup 里的 delay(1000)/重试会被 loop 首圈当成"巨大掉拍"
   // （≥2 拍）而触发一次 overrun 停机；放这里 = 首拍从"现在"重新计时，
   // 且首圈还要等满一个 2.5ms 周期才进入控制，不会在初始化未完成时抢跑。
@@ -286,6 +333,10 @@ void loop() {
   uint32_t nowUs = micros();
   // 蓝牙在线调参：每圈都轮询，独立于400Hz时序
   panel::poll();
+#if JETSON_UART
+  // Jetson 有线链路：每圈收文本行 + 非阻塞推 TX 帧（位置紧邻 panel::poll()，语义与 BLE 命令一致）
+  jetson_link::poll();
+#endif
   panel::flushTelemetryTx();
   // 真正的计时起点：命令/发送耗掉的时间不进入 400Hz 闸门判据。
   nowUs = micros();
@@ -335,7 +386,11 @@ void loop() {
     }
     // 4b) 连续失败 ≥8 拍：判定真故障。停电机 + 清故障 + 清掉所有会累积的状态
     // （积分/微分历史/位置目标/速度目标），防止故障恢复瞬间用旧积分猛冲。
+#if BATCH3_BOARD
+    control::driverFaultStop(control::DRIVER_FAULT_IMU_COMM);   // EN 先断 → STEP 后停
+#else
     control::stopBothMotors();
+#endif
     clearControlOutputDiagnostics();
     balanceOutput = 0.0f;
     finalBalanceOutput = 0.0f;
@@ -349,6 +404,10 @@ void loop() {
   }
   // 读成功即清零失败计数（计数器只在"连续失败"时累加）。
   imuFailCount = 0;
+#if BATCH3_BOARD
+  // batch3：100Hz 电源采样（内部节流，400Hz 调用只多一次时间戳比较）。
+  power::poll();
+#endif
   // --------------------------------------------------------
   // 控制段首：Kalman姿态 + 多源速度Kalman预测（已在上面 tick400() 里完成，Phase A/L1 起不再二次读取）
   // 400Hz 只做"快预测"；编码器的绝对速度修正放在 100Hz 外环的 tick100() 里做，
@@ -373,6 +432,41 @@ void loop() {
     fastTelemetryDivider = 0;
     panel::sendFast();
   }
+#if BATCH3_BOARD
+  // ⑥b batch3 电源故障闸门：过流/欠压/采样无效（已由 power 模块连续确认）→ 统一故障停机。
+  //   driverFaultStop() 内部顺序 = EN 先拉低（硬件关断）→ STEP 后停，满足合同顺序。
+  {
+    const power::PowerFault pf = power::fault();
+    if (pf != power::POWER_FAULT_NONE) {
+      const control::DriverFault code =
+        (pf == power::POWER_FAULT_OVERCURRENT) ? control::DRIVER_FAULT_OVERCURRENT
+        : (pf == power::POWER_FAULT_UNDERVOLTAGE) ? control::DRIVER_FAULT_UNDERVOLTAGE
+        : control::DRIVER_FAULT_POWER_SENSE_INVALID;
+      control::driverFaultStop(code);
+      clearControlOutputDiagnostics();
+      balanceOutput = 0.0f;
+      turnOutput = 0.0f;
+      finalBalanceOutput = 0.0f;
+      speedError = 0.0f;
+      speedIntegral = 0.0f;
+      speedAngleCorrection = 0.0f;
+      speedErrorPrev = 0.0f;
+      speedErrorDotFilt = 0.0f;
+      targetForwardSpeed = 0.0f;
+      // 仅状态跳变时直写一次（9600 波特直写会阻塞；锁存期间控制环已停，可接受）
+      if (control::driverEnableStateChanged()) {
+        BTSerial.print("FAULT EN=OFF code=");
+        BTSerial.println(control::driverFaultName(code));
+      }
+      return;
+    }
+    // 锁存期间：保持 EN 低 + STEP 停 + 不更新控制输出（遥测/命令通路保留）。恢复只走显式 ER。
+    if (control::driverFaultLatched()) {
+      control::stopBothMotors();
+      return;
+    }
+  }
+#endif
   // --------------------------------------------------------
   // 倒地保护（连续确认，避免单帧尖峰突然停机）
   // --------------------------------------------------------
@@ -393,7 +487,13 @@ void loop() {
   //   FALL_ANGLE_DEG 与 EMERGENCY_FALL_ANGLE_DEG 目前都是 75°，紧急通道单拍即成立，
   //   把 8 拍确认短路了；若要让去抖真正生效，应把 EMERGENCY 调到明显更大（如 120°）。）
   if (confirmedFall || emergencyFall) {
+#if BATCH3_BOARD
+    // batch3：倒地按故障停机处理 → driverFaultStop 内部顺序 = EN 先拉低 → STEP 后停，并锁存；
+    //   扶正后必须显式 ER（不允许在倒地分支里手写 stop 再 trip 的顺序）。
+    control::driverFaultStop(control::DRIVER_FAULT_FALL);
+#else
     control::stopBothMotors();
+#endif
     clearControlOutputDiagnostics();
     fallStopCount++;  // 倒地保护触发计数：250ms遥测窗无法分辨20ms确认窗内的短促误触发
     balanceOutput = 0.0f;
@@ -423,6 +523,7 @@ void loop() {
     // 运动控制 v2：位置斜坡目标跟着归零（上面 clearControlOutputDiagnostics() 里
     // clearMotionIntegrator() 把它锁到了"归零前"的 vehiclePosition，这里必须再同步一次）。
     rampTargetCount = 0.0f;
+    targetVehiclePosition = 0.0f; // 里程坐标重置时同步停车点，避免恢复后追旧坐标。
     positionError = 0.0f;
     positionSpeedTarget = 0.0f;
     positionHoldWasEnabled = false;
@@ -441,71 +542,25 @@ void loop() {
   // （注：旧注释"20Hz位置外环"与当前实现不符，以代码为准：外环已是 100Hz（÷4）。）
   remote::tick(CONTROL_DT);
   remote::positionHold();
-  // 速度PI外环100Hz（成熟步进平衡车串级结构）
-  //
-  // 400Hz控制循环，每4次执行一次 = 10ms。
-  // --------------------------------------------------------
-  // ⑨ 外环 ÷4 → 100Hz（每 4 个 400Hz 拍执行一次 = 10ms）：
-  //   先 tick100()：编码器速度估计 + Kalman 绝对速度修正；
-  //   再 remote::tick100()：点动/运动驱动/位置 P 外环的调度器；
-  //   若运动驱动接管本拍（^ 前后运动），本拍跳过 control::outerLoop()，
-  //   —— 由运动环直接给倾角，避免速度 PI 与运动环抢同一个目标角。
   outerLoopDivider++;
   if (outerLoopDivider >= 4) {
     outerLoopDivider = 0;
     control::tick100();      // 编码器速度估计 + Kalman 修正
-    bool jogPos = false;
-    bool jogAngle = false;
-    // 远控 100Hz 调度顺序：点动 → 运动驱动(接管则本拍返回) → 位置 P 外环 → jog 倾角 → 速度参考限速。
-    // 返回 true 表示运动驱动接管：此时速度 PI 必须跳过（防两套目标角打架）。
-    if (!remote::tick100(jogPos, jogAngle)) {      // 远控运动驱动优先时接管本拍
-      control::outerLoop(jogPos, jogAngle, remote::motionWasBusy(),
-                          remote::manualPitchBusy(), remote::jogLeanOffset());
+    bool jogPos=false;
+    remote::tick100(jogPos);
+    control::outerLoop(jogPos,remote::manualSpeed());
+#if JETSON_UART && JETSON_FRAME_MODE == 1
+    if (++jetsonFrameDivider >= jetson_link::FRAME_DIVIDER_100HZ) {
+      jetsonFrameDivider = 0;
+      jetson_link::sendFrame();
     }
-    // 速度环被整体关闭（如 K=0）时控制侧会置位 leanResetRequested：
-    // loop 在这里立即转发 remote::resetLean()，把 jog 倾角清掉，避免残留倾角继续推车。
-    if (leanResetRequested) {                      // 速度环整体关闭 → 立刻清 jog 倾角
-      remote::resetLean();
-      leanResetRequested = false;
-    }
+#endif
   }
-  // --------------------------------------------------------
-  // 外环权限管理400Hz
-  // 大角度时速度/位置环平滑退出，直立PD优先
-  // --------------------------------------------------------
-  // ⑩ 外环权限（400Hz）：按倾角大小把速度/位置环的发言权在 0..1 间平滑压回，
-  // 输入 normalAuthority()=手动俯仰释放斜坡、leanOffset()=运动/jog 倾角；
-  // 大角度时外环先退出，保证直立 PD 独占目标角（"直立优先"）。
-  // 必须在跑完 100Hz 外环之后：要用本拍最新算出的 leanOffset/normalAuthority。
-  control::updateAuthority(remote::normalAuthority(), remote::leanOffset());
-  // --------------------------------------------------------
-  // 位置已在外环计算前更新
-  // --------------------------------------------------------
-  // remote::positionHold() 已在本周期前面执行
-  // --------------------------------------------------------
-  // 直立环400Hz
-  // --------------------------------------------------------
-  // ⑪ 直立环（400Hz）：PD 消费 updateAuthority() 刚定好的 targetBalanceAngle，
-  // 输出 finalBalanceOutput（STEP Hz）；死区/限幅/换向软斜坡/加速度整形细节在 control/balance.cpp。
+  targetBalanceAngle=balanceAngleOffset;
   control::updateBalance();
-  // --------------------------------------------------------
-  // 转向环400Hz
-  // --------------------------------------------------------
-  // ⑫ 转向环（400Hz）：legacy PD + 转向状态机 → turnOutput（差模 STEP Hz）。
-  // 必须放在直立环之后：转向状态机要先看 finalBalanceOutput 给共模平衡留了多少余量，
-  // 再决定转向差模上限（"先保护共模平衡输出，绝不单独钳每只轮子"）。
   remote::updateTurn();
-  // --------------------------------------------------------
-  // 电机合成
-  // --------------------------------------------------------
-  // ⑬ 电机合成：m1 = finalBalanceOutput + turnOutput，m2 = finalBalanceOutput − turnOutput。
-  // 最后一步才落成两轮 STEP 频率：前面的量都只是"目标"，mixMotors 内含零保持与换向处理。
   control::mixMotors(remote::turnOffset());
-  // ---- 250ms 遥测窗口极值累积（必须在所有控制量算完后）----
-  // ⑭ 收尾：250ms 遥测窗口极值（必须在所有控制量算完后）+ 非阻塞发送 + 单拍耗时统计。
-  // controlMaxWorkUs 是实时性红线：接近 2500us 就跑不动 400Hz 了。
   panel::diagAccumulate();
-  // 非阻塞遥测 flush（每控制周期按预算发送缓冲内容）
   panel::flushTelemetryTx();
   uint32_t workUs = micros() - controlWorkStartUs;
   if (workUs > controlMaxWorkUs) controlMaxWorkUs = workUs;
