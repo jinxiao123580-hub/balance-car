@@ -1,0 +1,11 @@
+{
+  "name": "Fusion",
+  "version": "0.0.0+e660a6f",
+  "description": "Pinned upstream x-io Fusion AHRS (MIT), no local algorithm changes",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src"
+  }
+}

@@ -1,0 +1,28 @@
+C:\Users\10905\.platformio\build\pinghengche\wsc_uart\firmware.elf  :
+section               size        addr
+.isr_vector            392   134217728
+.text                80720   134218128
+.rodata              15384   134298848
+.ARM.extab               0   134314232
+.ARM                     8   134314232
+.preinit_array           0   134314240
+.init_array             44   134314240
+.fini_array             20   134314284
+.data                  920   536870912
+.bss                  7984   536871832
+.noinit                  0   536879816
+._user_heap_stack     1536   536879816
+.ARM.attributes         48           0
+.comment                57           0
+.debug_line           3305           0
+.debug_line_str        299           0
+.debug_info           4304           0
+.debug_abbrev         1200           0
+.debug_aranges         352           0
+.debug_str            2831           0
+.debug_frame           780           0
+.debug_loclists       2615           0
+.debug_rnglists        193           0
+Total               122992
+
+

@@ -1,0 +1,158 @@
+{
+  "at": "2026-12-02T13:14:54.499307+08:00",
+  "live": "D:\\AI项目总库\\02_机器人与机械工程\\PlatformIO项目\\pinghengche\\balance-car-showcase\\software\\firmware",
+  "stage": "D:\\AI项目总库\\02_机器人与机械工程\\PlatformIO项目\\pinghengche\\balance-car-showcase\\tmp\\pcb-batch3-20261202\\firmware",
+  "patch_sha256": "0be6c6fc7fe32992159b0cae290493acea3f4ff71c17beedc1e20dc1f5661841",
+  "files": [
+    {
+      "path": "platformio.ini",
+      "live_before_sha256": "08bbfb2b1670e22ae57a96a9fa7c729c8008a3c60d184385d72df02f8d5bfd05",
+      "incoming_sha256": "5a3d992942b6e1053a9000abbd91e4f637f1937967023bbaf3d0a8ca0598dc9c",
+      "merge": "unchanged_base",
+      "candidate_sha256": "5a3d992942b6e1053a9000abbd91e4f637f1937967023bbaf3d0a8ca0598dc9c"
+    },
+    {
+      "path": "src/control/driver_enable.cpp",
+      "live_before_sha256": null,
+      "incoming_sha256": "df35e196b819f787aed0980d9d41fc6912d049742f709567420a49761b0cddaa",
+      "merge": "new",
+      "candidate_sha256": "df35e196b819f787aed0980d9d41fc6912d049742f709567420a49761b0cddaa"
+    },
+    {
+      "path": "src/control/driver_enable.h",
+      "live_before_sha256": null,
+      "incoming_sha256": "49c7c8dae26809b60a193efc40e39e5e44dfef7b0ff68a9f92bf3a5fc85aa5c8",
+      "merge": "new",
+      "candidate_sha256": "49c7c8dae26809b60a193efc40e39e5e44dfef7b0ff68a9f92bf3a5fc85aa5c8"
+    },
+    {
+      "path": "src/control/driver_logic.h",
+      "live_before_sha256": null,
+      "incoming_sha256": "56c01bed58c5ecf9f9887d7e396a6aa33165b12ad717451866700ce699a05676",
+      "merge": "new",
+      "candidate_sha256": "56c01bed58c5ecf9f9887d7e396a6aa33165b12ad717451866700ce699a05676"
+    },
+    {
+      "path": "src/control/encoder_watch.h",
+      "live_before_sha256": null,
+      "incoming_sha256": "0b23a2ad15712e8a5b6559e3585ab011f4e3af123d84003c0445dbd737891e39",
+      "merge": "new",
+      "candidate_sha256": "bc6f0addb114ee5c9ba8e3d9550ec8de0a43ae66c54c7b89246274315eb45ebd"
+    },
+    {
+      "path": "src/control/motor.cpp",
+      "live_before_sha256": "9bb463e97ee406e74d7646c7d336c428980b7efab67d419cea561ebcc4186bba",
+      "incoming_sha256": "5c20625ce7bd2ecef15111b84206de643df7fbe37eba411bd7d969b7a98c8bf7",
+      "merge_exit": 1,
+      "merge": "three_way_candidate",
+      "conflict": false,
+      "candidate_sha256": "c2440ce33908d6b8d6468078b9e3763f338d30e7e70bbda15371fdbe05027a6a",
+      "resolution": "Preserve latest CONTROL_SCHEME != 3 gate and add diagnostics before it."
+    },
+    {
+      "path": "src/control/motor.h",
+      "live_before_sha256": "5f6614697dc1d79be73a8bb8a634f0de1a2cedb84b36c465ccb67b80fd01b124",
+      "incoming_sha256": "4bf4e176a0cfd2402d19b73f0bf522609cb16905690c3b677dfa33daeffd2bf2",
+      "merge": "unchanged_base",
+      "candidate_sha256": "4bf4e176a0cfd2402d19b73f0bf522609cb16905690c3b677dfa33daeffd2bf2"
+    },
+    {
+      "path": "src/control/power_cal_logic.h",
+      "live_before_sha256": null,
+      "incoming_sha256": "67f4483eb9eea4c4ea47835a656f7ddbe08f1427746bc7fd02b5a504cd322d66",
+      "merge": "new",
+      "candidate_sha256": "67f4483eb9eea4c4ea47835a656f7ddbe08f1427746bc7fd02b5a504cd322d66"
+    },
+    {
+      "path": "src/control/power_convert.h",
+      "live_before_sha256": null,
+      "incoming_sha256": "b1299756d1d8befac1f232a52ccff2cb80d125637e85eea1cadad5e088e8aaca",
+      "merge": "new",
+      "candidate_sha256": "b1299756d1d8befac1f232a52ccff2cb80d125637e85eea1cadad5e088e8aaca"
+    },
+    {
+      "path": "src/control/power_gate.h",
+      "live_before_sha256": null,
+      "incoming_sha256": "3296a1fdc63a9dce1aedb895b1293bfa6d84da4c613ca6076d1ede8fb0d757ce",
+      "merge": "new",
+      "candidate_sha256": "3296a1fdc63a9dce1aedb895b1293bfa6d84da4c613ca6076d1ede8fb0d757ce"
+    },
+    {
+      "path": "src/control/power_sense.cpp",
+      "live_before_sha256": null,
+      "incoming_sha256": "2f3b25cd316da45293b5490f2c4fc2dda5aa200ea6a4e05f6264b53e1b4850c4",
+      "merge": "new",
+      "candidate_sha256": "2f3b25cd316da45293b5490f2c4fc2dda5aa200ea6a4e05f6264b53e1b4850c4"
+    },
+    {
+      "path": "src/control/power_sense.h",
+      "live_before_sha256": null,
+      "incoming_sha256": "239be70729e316785ddbeec113b1d3b847a2da214cd8f51ae0dcfdc9828a7931",
+      "merge": "new",
+      "candidate_sha256": "239be70729e316785ddbeec113b1d3b847a2da214cd8f51ae0dcfdc9828a7931"
+    },
+    {
+      "path": "src/core/cfg.h",
+      "live_before_sha256": "124afb9d1b6524957bb2320d697a60f88066adb0ba5b81e1af2610eedfc3f297",
+      "incoming_sha256": "d25b3ab036eb3813413d2005665d8f39e99481213afc8add4849709d8875af42",
+      "merge": "unchanged_base",
+      "candidate_sha256": "d25b3ab036eb3813413d2005665d8f39e99481213afc8add4849709d8875af42"
+    },
+    {
+      "path": "src/main.cpp",
+      "live_before_sha256": "a62eee69ad99fae9cc23560197ccc01453368f8e18b1c6450d2c058599585e0b",
+      "incoming_sha256": "6a3465033501bca19ea2670a77d4cd368c70efd1a42ce14dc61ed15d7279fb7a",
+      "merge": "unchanged_base",
+      "candidate_sha256": "6a3465033501bca19ea2670a77d4cd368c70efd1a42ce14dc61ed15d7279fb7a"
+    },
+    {
+      "path": "src/panel/cmd.cpp",
+      "live_before_sha256": "0e9d818570538c4f0e1033a63b48e94b7e679b93433272ffcf6af78710b22a0c",
+      "incoming_sha256": "b170dc8aab25bff10dd5b680edac400633e866e85bd1050a355b3df6d8780e5f",
+      "merge_exit": 0,
+      "merge": "three_way_candidate",
+      "candidate_sha256": "9ac957c5af3b078ae801285d0125917b58d1a7637e05fd9bc8549620b8e309ac"
+    },
+    {
+      "path": "src/panel/cmd.h",
+      "live_before_sha256": "2a2bfaf82913d52d41c5b7cc7a63a022db5fb6e76711a6f1fcbdda9e449aabbf",
+      "incoming_sha256": "3628f8a24935444f0a1253f3ded773d3ee9fe2af78406540b8022878609e3e93",
+      "merge": "unchanged_base",
+      "candidate_sha256": "3628f8a24935444f0a1253f3ded773d3ee9fe2af78406540b8022878609e3e93"
+    },
+    {
+      "path": "src/panel/param_flash_f4.h",
+      "live_before_sha256": "61a2f25cd8cf352e30c04a4cffc273f75cb1e36e4fd5ef8b3372177bf8efe3a2",
+      "incoming_sha256": "5b5b7f7ae85e4899871d1502c61143f6b25588439e04487ef33b7686f1fbf101",
+      "merge": "unchanged_base",
+      "candidate_sha256": "5b5b7f7ae85e4899871d1502c61143f6b25588439e04487ef33b7686f1fbf101"
+    },
+    {
+      "path": "test/batch3_host/batch3_logic_test.cpp",
+      "live_before_sha256": null,
+      "incoming_sha256": "d5adc722084da5fcf6030373b3941ef8307ea8a5f9dd867d6f1b693c077dd3ea",
+      "merge": "new",
+      "candidate_sha256": "687c19e33db94146cf1538f4591abea4ff5255fb8cd6b60463961840d39dd681"
+    },
+    {
+      "path": "test/check_batch3_fault_order.py",
+      "live_before_sha256": null,
+      "incoming_sha256": "c4fc5af3147f892819049f92dfd1cce40b0380b25ca868769dc69deff43b036d",
+      "merge": "new",
+      "candidate_sha256": "c4fc5af3147f892819049f92dfd1cce40b0380b25ca868769dc69deff43b036d"
+    },
+    {
+      "path": "test/run_batch3_host_tests.py",
+      "live_before_sha256": null,
+      "incoming_sha256": "a2eca1e73eed1bd0aca50ce56b5a517e4d320e100620eab6f0e2393709dd3b36",
+      "merge": "new",
+      "candidate_sha256": "a2eca1e73eed1bd0aca50ce56b5a517e4d320e100620eab6f0e2393709dd3b36"
+    }
+  ],
+  "codex_changes": [
+    "Preserve current PID_STEP MIN_HZ gate and FW=20261202C reply.",
+    "Correct PA0/output-stage comments.",
+    "Fix diagnostic false alarm after idle and stale flag after stop; 10 production-state-machine timeline tests."
+  ],
+  "latest_live_sync": "2026-12-02 20:45 Asia/Shanghai; retained CMDLEN/FIXGOAL/FW=20261202F and all current untouched source/tests"
+}

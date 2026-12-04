@@ -1,0 +1,26 @@
+{
+  "archive_sha256": "37a4be59d78bd4cc496c4ad820422cce6f556bdecb6d48a910a907a4420056e2",
+  "url": "https://codeload.github.com/lgitrt/BalancingRobot/zip/refs/heads/main",
+  "files": [
+    {
+      "source": "BalancingRobot-main/STM32Code/BalancingRobot/Core/Inc/estimator.h",
+      "local": "docs\\research\\imu-vibration-20261126-evidence\\lgitrt__BalancingRobot\\0_estimator.h",
+      "sha256": "a0ecc44f7f8d6b3b1d6aa001f3b2f7aeb5b209d955628151539e2f0cd00d41ad"
+    },
+    {
+      "source": "BalancingRobot-main/STM32Code/BalancingRobot/Core/Inc/imu.h",
+      "local": "docs\\research\\imu-vibration-20261126-evidence\\lgitrt__BalancingRobot\\1_imu.h",
+      "sha256": "1b4fab152f9b0f6878eeb1a9f481ff0ab47c77a1532a64b02887325c5ca5481d"
+    },
+    {
+      "source": "BalancingRobot-main/STM32Code/BalancingRobot/Core/Src/estimator.c",
+      "local": "docs\\research\\imu-vibration-20261126-evidence\\lgitrt__BalancingRobot\\2_estimator.c",
+      "sha256": "8e4e0a34a12f86332062425ad8e1d75fe78c2cb4b91f62c8541b1273e0a5569c"
+    },
+    {
+      "source": "BalancingRobot-main/STM32Code/BalancingRobot/Core/Src/imu.c",
+      "local": "docs\\research\\imu-vibration-20261126-evidence\\lgitrt__BalancingRobot\\3_imu.c",
+      "sha256": "7803c7bd5f342aee17fa3a59d5c4842a57af50b4456ad84675d4927826818837"
+    }
+  ]
+}

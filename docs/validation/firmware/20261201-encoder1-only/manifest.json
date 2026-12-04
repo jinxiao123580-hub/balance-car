@@ -1,0 +1,31 @@
+{
+  "status": "compiled_unflashed_experimental",
+  "environment": "pid_step",
+  "profile": 9,
+  "firmware": "20261201U",
+  "encoder_feedback": 1,
+  "artifacts": {
+    "firmware.bin": "af664df2a02e9e032ddeed662e39afb1cf3c742fae61824577c2e790fbdf4ece",
+    "firmware.elf": "bd979ed2cad05c9f87ba3a4f66906c51b8de36d977b4165a99659099ce162ba9",
+    "firmware.hex": "1d4f2369a6c54e96d592bdec93ecb042bf19dba4d786733a079d49719c0feedd"
+  },
+  "sources": {
+    "software/firmware/platformio.ini": "08bbfb2b1670e22ae57a96a9fa7c729c8008a3c60d184385d72df02f8d5bfd05",
+    "software/firmware/src/control/speed_est.cpp": "b6d7a54ccf3157451ef9ed1f214ae285676055161d10f9f672b03d84a88853cc",
+    "software/firmware/src/control/step_pid.h": "bb397031c13c5b3a1aae679f96960b7b523a441a2795fcaa00449669759800de",
+    "software/firmware/src/control/balance.cpp": "ba30fff371c170fc7688cfdd02860d2a5a344b9a4e7a989191fa07ba7e5ed1be",
+    "software/firmware/src/control/cascade.cpp": "d318a12646bc60f0bf7c4935f549845782917c33726622882f57d33953da93a2",
+    "software/firmware/src/remote/position_jog.cpp": "37ecd0e6ffc8efad44030f09fc3033a3dbc7ff54891cc1b4f81da3a65300d341",
+    "software/firmware/src/panel/cmd.cpp": "c65f186a9673fd47ada1bfb3154677618c763ee3cecf9082079fb33eea52f3c1",
+    "software/firmware/src/panel/telemetry.cpp": "2b25a08ed976786ad816c2e3d89e8871ee47ae9ddbb0f5abe563680c87387b34",
+    "software/firmware/src/panel/jetson_link.cpp": "8dc1aa167555cb8c6e327e55348a0e8308b58a64ab9d6569b7e64f26f6229310",
+    "software/firmware/test/run_direct_pid_regressions.py": "3c4dba0a72895393dc7b1aedaeecf71e0e21f89267602ea7105c2a063468a8c4"
+  },
+  "validation": {
+    "encoder_isolation_checks": 5,
+    "control_behavior_checks": 44,
+    "reference_D5_model_checks": 15,
+    "vehicle_D1_model": "not validated; reference-model mismatch remains"
+  },
+  "notes": "docs/validation/ENCODER1-ONLY-20261201.md"
+}

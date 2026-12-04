@@ -1,0 +1,40 @@
+{
+  "date": "2026-11-26",
+  "env": "wsc",
+  "flash_bytes": 94136,
+  "ram_bytes": 8456,
+  "uploaded": true,
+  "upload_status": "Programming Finished / Verified OK / Resetting Target",
+  "requested_defaults": {
+    "J": 0.5,
+    "X": 0.02
+  },
+  "runtime_parameters_verified": true,
+  "firmware": {
+    "firmware.elf": "aa63b137d143dae52d599c4dc6eda3d320a12bdc3b2ed451eee0aaa1d873703d",
+    "firmware.bin": "4d3eade742601bb5f63451a42dbcaba01dab01d8ccdddc3c1cb933e8ccd224b9"
+  },
+  "sources": {
+    "software/firmware/src/control/cascade.cpp": "c3f6d78740902be7f59fedbb7c386064fc7d5a8ab518a2f899201f31c9d6446f",
+    "software/firmware/src/remote/position_jog.cpp": "c3576603d7dc335dfc478aa1cf4e1f39941e79137fadb44b973bf56a571d556d",
+    "software/firmware/src/panel/cmd.cpp": "f94b583396d3d99f46e8c1e6c2af47354e69886b66f2f65bb4d3b564e7d4a27f",
+    "software/firmware/src/core/state.h": "a27f108cc7017867e63503e6b93dc1f90771d7eb6b3ca278f95a5962e536d769",
+    "software/firmware/src/main.cpp": "9a8c41f83235a5b7a814a1056a3823d25a2ea69c1484e8e15eaa61f0225324c6",
+    "software/ble-panel/ble_tune_panel.py": "80ec334df7c86152a32ae67eb8041fd332acc8c3c2d4ce2ec2e733f09c62205c"
+  },
+  "tests": {
+    "parking_hold": "17/17",
+    "motion_direction": "10/10",
+    "panel_sp_motion": "PASS",
+    "panel_param_persist": "PASS",
+    "panel_retired_controls": "PASS",
+    "csv_formats": 7
+  },
+  "upload_duration_s": 5.759,
+  "runtime_readback_status": "Verified through original panel launcher and PAR-backed CSV, no tuning or directional movement commands sent by Codex",
+  "runtime_parameters": {
+    "J": 0.5,
+    "X": 0.02
+  },
+  "runtime_readback_source": "D:\\AI项目总库\\02_机器人与机械工程\\PlatformIO项目\\pinghengche\\balance-car-showcase\\docs\\validation\\recordings\\ble_tune_log_20261126_213010_439_p32856.csv"
+}

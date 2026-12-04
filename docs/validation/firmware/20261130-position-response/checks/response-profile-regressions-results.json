@@ -1,0 +1,7 @@
+{
+  "tau_s": 0.05,
+  "position_kp": 0.08,
+  "position_speed_limit": 4.0,
+  "position_angle_limit_at_K01_deg": 0.4,
+  "scope": "host behavior and persistence only; vehicle stability unverified"
+}

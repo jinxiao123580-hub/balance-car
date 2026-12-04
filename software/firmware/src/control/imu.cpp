@@ -32,6 +32,8 @@ float pitchZero = PITCH_MOUNT_OFFSET_DEG;
 float gyroYZero = 0.0f;
 // gyroXZero：转向轴陀螺零偏 ｜ 单位 deg/s ｜ 写：calibrateIMU ｜ 读：updateAttitude 400Hz。
 float gyroXZero = 0.0f;
+// Third-axis startup bias is required by the full six-axis AHRS.
+float gyroZZero = 0.0f;
 
 // IMU 读取连续失败计数
 // imuFailCount：IMU 连续读取失败计数 ｜ 单位 次（0~255）｜ 写：main loop（失败++、成功清零）｜
@@ -43,6 +45,7 @@ namespace control {
 // BMI270 实例
 // imu：BMI270 驱动实例 ｜ 写：beginI2C 配置一次 ｜ 读：getSensorData()/getSensorData 每个 400Hz 拍。
 BMI270 imu;
+ImuTimingStats imuTiming;
 
 // ============================================================
 // BMI270底层寄存器写（仅用于400Hz配置回读）
@@ -96,7 +99,9 @@ bool configureBMI270_400Hz() {
   delay(10);
   uint8_t accConf = 0;
   uint8_t gyrConf = 0;
-  return bmiReadRegister(BMI270_REG_ACC_CONF, accConf) && bmiReadRegister(BMI270_REG_GYR_CONF, gyrConf) && accConf == BMI270_ACC_CONF_400HZ && gyrConf == BMI270_GYR_CONF_400HZ;
+  const bool ok=bmiReadRegister(BMI270_REG_ACC_CONF, accConf) && bmiReadRegister(BMI270_REG_GYR_CONF, gyrConf);
+  imuTiming.accConf=accConf;imuTiming.gyrConf=gyrConf;
+  return ok && accConf == BMI270_ACC_CONF_400HZ && gyrConf == BMI270_GYR_CONF_400HZ;
 }
 // ============================================================
 // BMI270读取；SparkFun库返回g和deg/s，后续融合量纲无需修改
@@ -106,7 +111,14 @@ bool configureBMI270_400Hz() {
 // 安装方向：实装相对历史竖装方向绕 X（上下）轴转 180°，故 X 保持、Y/Z 同时取反，
 //   使加速度角与俯仰角速度符号一致（否则直立 PD 的 P/D 会打架）。
 bool readBMI270() {
-  if (imu.getSensorData() != BMI2_OK) return false;
+  const uint32_t startedUs=micros();
+  uint8_t status=0;
+  const bool statusOk=imu.getStatus(&status)==BMI2_OK;
+  const bool dataOk=imu.getSensorData()==BMI2_OK;
+  imuTiming.observe(statusOk,status,dataOk,(uint32_t)(micros()-startedUs));
+  // Observe readiness without blocking or rejecting a valid I2C read. A missing
+  // DRDY bit is diagnostic evidence, not automatically a failed sample.
+  if (!dataOk) return false;
   // 当前实装相对历史竖装方向前后反向：绕X(上下)轴旋转180°。
   // 因此X保持，Y/Z同时翻转；这保证加速度角与俯仰角速度符号一致。
   // 单位：加速度 g、角速度 deg/s（SparkFun 库已换算，后续融合不再换单位）。
@@ -162,7 +174,7 @@ bool initBMI270() {
 // calibrateIMU：开机静止校准。无参；返回 false=有效样本 <200（车在动/超时 20s），调用方重试。
 // 判据（每个样本）：|gy|<4deg/s 且 | |a|-1g |<0.25g，累计 400 个有效样本，最长等 20s。
 // 输出：gyroYZero/gyroXZero=样本均值（陀螺零偏）；pitchZero=固定安装偏置（不把开机姿态当零点）；
-//   accPitch/pitch/kalmanAngle/compAngle/pitchPrev/gyroIntegAngle=初始倾角；kalmanBias=0；P=[1,0;0,1]。
+//   三轴gyro零偏均值 + 平均重力初始化 Fusion；保留固定安装角，运行中不学习零偏。
 // 边界：只做一次性初始化，运行中不再重标定；样本不足直接 false，不写坏状态。
 bool calibrateIMU() {
   // 开机静止采样只用于估计陀螺仪零偏和初始绝对倾角。
@@ -173,7 +185,8 @@ bool calibrateIMU() {
   const int SAMPLE_TARGET = 400;  // 需累计的有效样本数
   const uint32_t CAL_TIMEOUT_MS = 20000;  // 总等待上限(毫秒) 保护
   delay(300);  // 上电稳定
-  float pitchSum = 0.0f, gyroYSum = 0.0f, gyroXSum = 0.0f;
+  float accelXSum = 0.0f, accelYSum = 0.0f, accelZSum = 0.0f;
+  float gyroYSum = 0.0f, gyroXSum = 0.0f, gyroZSum = 0.0f;
   int valid = 0;
   uint32_t tStart = millis();
   while (valid < SAMPLE_TARGET && (millis() - tStart) < CAL_TIMEOUT_MS) {
@@ -181,7 +194,10 @@ bool calibrateIMU() {
       float mag = sqrtf(ax * ax + ay * ay + az * az);
       bool still = (fabsf(gy) < CAL_STATIC_GYRO_DPS) && (fabsf(mag - 1.0f) < CAL_GRAV_MAG_TOL);
       if (still) {
-        pitchSum += calculateAccelPitch();
+        accelXSum += ax;
+        accelYSum += ay;
+        accelZSum += az;
+        gyroZSum += gz;
         gyroYSum += gy;
         gyroXSum += gx;
         valid++;
@@ -195,18 +211,8 @@ bool calibrateIMU() {
   pitchZero = PITCH_MOUNT_OFFSET_DEG;
   gyroYZero = gyroYSum / (float) valid;  // 陀螺零偏
   gyroXZero = gyroXSum / (float) valid;
-  const float initialPitch = pitchSum / (float) valid - pitchZero;
-  accPitch = initialPitch;
-  pitch = initialPitch;
-  kalmanAngle = initialPitch;
-  kalmanBias = 0.0f;
-  compAngle = initialPitch;
-  pitchPrev = initialPitch;
-  gyroIntegAngle = initialPitch;
-  P00 = 1.0f;
-  P01 = 0.0f;
-  P10 = 0.0f;
-  P11 = 1.0f;
+  gyroZZero = gyroZSum / (float) valid;
+  initialiseAttitude(accelXSum / valid, accelYSum / valid, accelZSum / valid);
   return true;
 }
 

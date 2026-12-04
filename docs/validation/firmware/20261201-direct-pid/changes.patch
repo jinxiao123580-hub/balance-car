@@ -1,0 +1,3751 @@
+--- before/software/ble-panel/ble_tune_panel.py
++++ after/software/ble-panel/ble_tune_panel.py
+@@ -86,15 +86,15 @@
+ # 遥测列（与固件 sendTelemetry 完整控制链一致，整数缩放）+ 参数列
+ TELEM_COLS = [
+     "ms", "pitch100", "gyro100", "target100",
+-    "balPHz", "balDHz", "balHz", "spdAng100", "auth1000",
++    "pitchAccelHzPerSec", "rateAccelHzPerSec", "balanceAccelHzPerSec", "spdAng100", "auth1000",
+     "spdDirRawHz", "spdDirHz", "posSpdTarget1000", "mixHz", "limitedHz",
+     "finalHz", "turnHz", "speed1000", "raw1000",
+     "speedAccel1000", "predSpeed1000", "predDelta1000", "spdDirUnclampedHz",
+     "pos100", "posError100", "enc1", "enc2", "m1Hz", "m2Hz", "accPitch100",
+     "kalmanBias1000", "gyroIntegAngle100",
+-    "balAccelRawHzStep", "balAccelLimitedHzStep", "integratedSpeedHz",
+-    "speedError1000", "speedP100", "speedI100",
+-    "speedAngleUnclamped100", "speedAngleLimited100", "balAccelEffectiveLimitHzStep",
++    "totalAccel1000", "limitedAccel1000", "integratedSpeedHz",
++    "speedError1000", "velocityAccel1000", "speedI100",
++    "speedAngleUnclamped100", "speedAngleLimited100", "maxAccel1000",
+     "rawSpeedEncoderMode",
+     "dynamicRx1000", "accelMagErrX1000", "fallStopCount",
+     "gyroAbsMax100", "accPitchDevMax100", "balHzAbsMax",
+@@ -113,45 +113,25 @@
+ # 不覆盖这些待下发输入值。要 1:1 复刻 WSC 参考工程请点“WSC 参考基线”预设（P=910 D=0 K=0.10 I=0.01 L=1750）。
+ # hybrid 生效项见下方 PARAM_GROUPS；P/D 进 WSC 角度环，其余（K/I/N/X/Y/M/J/E/W/F/G）由 cascade 解释。
+ PARAMS = [
+-    ("P", "balanceKp", 600.0, -10000.0, 10000.0, 0, "Hz/° (÷2.6→PWM)", "角度环Kp · Kp_pwm=P/2.6"),
+-    ("D", "balanceKd", 2.0, -10000.0, 10000.0, 1, "Hz·s/° (÷2.6→PWM)", "角度环Kd阻尼（已带15ms低通） · Kd_pwm=D/2.6"),
+-    ("O", "balanceAngleOffset", 2.0, -10000.0, 10000.0, 2, "° (参考ZHONGZHI)", "平衡点O（唯一基准·上电回闪存）"),
+-    ("Z", "deadband", 0.0, -10000.0, 10000.0, 2, "°", "角度死区(°内不动) · scheme0"),
+-    ("L", "limitHz", 9999.0, -10000.0, 10000.0, 0, "Hz (最终限幅·直接)", "最终STEP频率限幅"),
+-    ("S", "maxAccelIncrement", 100.0, -10000.0, 10000.0, 0, "Hz/10ms", "常规STEP频率增量限幅 · scheme0"),
+-    ("B", "highSpeedAccelStartHz", 1000.0, -10000.0, 10000.0, 0, "Hz", "高速继续加速保护起点 · scheme0"),
+-    ("H", "highSpeedAccelLimitHz", 40.0, -10000.0, 10000.0, 0, "Hz/10ms", "高速继续加速增量上限 · scheme0"),
+-    ("R", "balanceAccelScale", 0.1, -10000.0, 10000.0, 4, "", "直立PD→频率增量比例 · scheme0"),
+-    ("K", "speedKp", 0.10, -10000.0, 10000.0, 2, "deg/(count/50ms)", "速度环Kp（cascade·编码器）"),
+-    ("I", "speedKi", 0.0, -10000.0, 10000.0, 2, "", "速度环Ki（cascade·编码器）"),
+-    ("N", "MAX_SPEED_ANGLE", 3.0, -10000.0, 10000.0, 1, "°", "倾角偏置限幅 MAX_SPEED_ANGLE"),
+-    ("W", "SPEED_INTEGRAL_LIMIT", 50.0, -10000.0, 10000.0, 1, "", "速度积分限幅（cascade）"),
+-    ("J", "speedErrorDeadband", 0.5, -10000.0, 10000.0, 2, "count/50ms", "速度误差死区（P / 积分）"),
+-    ("E", "speedKd", 0.0, -10000.0, 10000.0, 3, "", "速度环微分阻尼（cascade）"),
+-    ("X", "positionKp", 0.1, -10000.0, 10000.0, 3, "", "位置环Kp（本版默认0.1；0=关位置环）"),
+-    ("Y", "maxPositionReturnSpeed", 5.0, -10000.0, 10000.0, 2, "count/50ms", "位置修正速度限幅"),
+-    ("M", "positionDeadband", 0.1, -10000.0, 10000.0, 1, "count", "位置死区"),
+-    ("F", "OUTER_FULL_ANGLE", 5.0, -10000.0, 10000.0, 1, "°", "外环全权限角（cascade）"),
+-    ("G", "OUTER_DISABLE_ANGLE", 10.0, -10000.0, 10000.0, 1, "°", "外环退出角（cascade）"),
+-    ("T", "turnKp", 0.0, -10000.0, 10000.0, 1, "", "转向P · scheme0"),
+-    ("U", "turnKd", 0.0, -10000.0, 10000.0, 1, "", "转向D · scheme0"),
++    ("P","pitchKp",50.0,0.0,200.0,2,"m/s²/rad","角度反馈"),
++    ("D","pitchKd",5.0,0.0,50.0,2,"m/s²/(rad/s)","角速度反馈"),
++    ("O","balanceAngleOffset",2.0,-30.0,30.0,2,"°","机械平衡点"),
++    ("L","limitHz",9999.0,0.0,20000.0,0,"Hz","最大STEP频率"),
++    ("S","maxWheelAccel",4.0,0.01,10.0,2,"m/s²","最大轮加速度"),
++    ("K","velocityKp",6.0,0.0,50.0,2,"1/s","速度反馈"),
++    ("X","positionKp",1.0,0.0,10.0,3,"1/s","位置纠偏（0=关闭）"),
++    ("Y","maxReturnSpeed",50.0,0.0,112.0,2,"mm/s","最大回位速度"),
++    ("M","positionTolerance",0.1,0.0,100.0,2,"mm","位置容差"),
++    ("T","turnKp",0.0,-10000.0,10000.0,1,"Hz/°","转向P"),
++    ("U","turnKd",0.0,-10000.0,10000.0,1,"Hz/(°/s)","转向D"),
+ ]
+-
+-# ---------------- scheme 1 hybrid 面板适配（WSC 角度环 + cascade 速度/位置环）----------------
+-# 方案标识：固件 PAR 回显目前不带方案号，所以先静态显示；不改 BLE 协议。
+-SCHEME1_BANNER = "控制方案：WSC 角度环 + 编码器速度/位置环（hybrid）"
+-SCHEME1_BANNER_SUB = ("P/D→WSC 角度环（÷2.6，D 已带15ms低通） · K/I→cascade 编码器速度环 · "
+-                      "N=倾角偏置限幅 · X/Y/M=位置环（X=0 关） · SP/MS=速度指令/量程 · "
+-                      "L=最终限幅 · O=平衡点（参考 ZHONGZHI）")
+-# hybrid 下真正不参与控制的参数（保留发送能力，方便切回 scheme 0）
+-SCHEME1_INVALID = ("Z", "S", "H", "R", "B", "T", "U")
+-# 参数分组（只影响显示顺序/分组标题；发送能力与协议不变）
++SCHEME1_BANNER = "控制方案：位置/速度/平衡 → 轮加速度 → STEP"
++SCHEME1_BANNER_SUB = "P/D/K合成加速度 · S限制加速度 · X/Y/M位置纠偏 · L限制STEP频率 · O为机械平衡点"
++SCHEME1_INVALID = ()
+ PARAM_GROUPS = (
+-    ("① scheme1 生效 · 角度环（WSC）+ 最终输出限幅", ("P", "D", "O", "L")),
+-    ("② scheme1 生效 · 速度环（编码器 cascade）+ 外环权限",
+-     ("K", "I", "N", "J", "E", "W", "F", "G", "MS")),
+-    ("③ scheme1 生效 · 位置环", ("X", "Y", "M")),
+-    ("④ scheme1 不生效（灰显；保留发送，兼容 scheme 0）", ("Z", "S", "H", "R", "B", "T", "U")),
++    ("① 平衡与速度反馈",("P","D","O","K")),
++    ("② 位置与运动范围",("X","Y","M","MS")),
++    ("③ 执行器与转向",("S","L","T","U")),
+ )
+ # 两字母 RAM-only 速度指令项：固件 cmd.cpp 的 SP/MS（不随 ? 单字母回显、不写 flash/CSV）。
+ # 字段同 PARAMS：命令、变量名、默认值、最小、最大、小数位、单位、中文显示名。
+@@ -161,16 +141,7 @@
+ )
+ # 预设按钮：按钮名 -> ((命令字母, 数值), ...)。点一下只发已有文本命令，末尾自动 ? 回读。
+ PRESETS = (
+-    ("位置响应 X0.1 / Y5 / M0.1", (("J", 0.5), ("X", 0.1), ("Y", 5.0), ("M", 0.1))),
+-    ("WSC 参考基线", (("P", 910.0), ("D", 0.0), ("K", 0.10), ("I", 0.01), ("L", 1750.0))),
+-    ("WSC 加阻尼", (("P", 910.0), ("D", 100.0), ("K", 0.10), ("I", 0.0), ("L", 1750.0))),
+-    ("WSC 保守起步", (("P", 700.0), ("D", 100.0), ("K", 0.10), ("I", 0.0), ("L", 1200.0))),
+-    # 旧方案默认只在 scheme 0 固件（CONTROL_SCHEME=0）下用：P1000/D100 与 hybrid 语义冲突
+-    # （hybrid 的 D 要进 WSC 角度环，100 会明显过阻尼），hybrid 请用“混合起步”。
+-    ("旧方案默认", (("P", 1000.0), ("D", 100.0), ("K", 0.10), ("I", 0.0), ("L", 1750.0))),
+-    # 混合起步（env:wsc = WSC 角度环 + cascade 编码器速度/位置环）：X=0 先关位置环，Y/M 预留。
+-    ("混合起步", (("P", 600.0), ("D", 20.0), ("K", 0.10), ("I", 0.0), ("N", 0.8),
+-                  ("X", 0.0), ("Y", 2.0), ("M", 2.0), ("L", 1750.0))),
++    ("PID初始参数",(("P",50.0),("D",5.0),("K",6.0),("S",4.0),("X",1.0),("Y",50.0),("M",0.1))),
+ )
+ 
+ CSV_HEADERS = (["time_s"] + TELEM_COLS +
+@@ -406,7 +377,7 @@
+         self._car_speed = 0.0         # 车端实测速度 counts/50ms
+         self._motion_closed_loop = False   # 车端是否 MOTION=2（速度闭环前后）
+         self._firmware_tag = "未知"        # 车端 FW= 回显，用于确认面板/固件是否同版
+-        self._par_seen = False             # 本次连接是否已收到 PAR
++        self._pid_compatible = False; self._par_seen = False             # 本次连接是否已收到 PAR
+         self._param_saved = False          # 车端 PAR 的 SAVED=1/0（参数是否已存进 flash）
+         self._param_persist_supported = False   # 固件是否支持 SAVE/LOAD/DEF（PAR 里有 SAVED=）
+         self._car_rx_bytes = 0             # 车端累计收到的 BLE 字节（诊断写入通道）
+@@ -584,7 +555,7 @@
+                 cn, name, dflt, lo, hi, dec, unit, disp = spec_by_cmd[cmd]
+                 invalid = cmd in SCHEME1_INVALID
+                 ram_only = cmd in ram_cmds
+-                lab = QLabel(f"{cmd} {disp}" + ("（scheme1 不生效）" if invalid else ""))
++                lab = QLabel(f"{cmd} {disp}" + (f" [{unit}]" if unit else ""))
+                 lab.setWordWrap(True)
+                 lab.setMaximumWidth(300)
+                 lab.setToolTip(f"命令 {cmd} {name}  [{lo}~{hi}{unit}]" + (
+@@ -650,7 +621,7 @@
+         self.batch_input = QTextEdit()
+         self.batch_input.setAcceptRichText(False)
+         self.batch_input.setPlaceholderText(
+-            "例如：P=850 D=10 O=-0.05 K=0.02 Q=1 H=600 X=0.01 Y=4 M=5"
++            "例如：P=50 D=5 K=6 S=4 X=1 Y=50 M=0.1"
+         )
+         self.batch_input.setMaximumHeight(72)
+         self.btn_parse_batch = QPushButton("解析到输入框")
+@@ -1002,7 +973,7 @@
+             self._manual_requested = self._manual_applied = self._manual_rate = 0.0
+             self._manual_resume = 1.0
+             self._refresh_motion_controls()
+-            self._par_seen = False
++            self._pid_compatible = False; self._par_seen = False
+             self._par_retries = 0
+             self.run_coro(self.ble.send("?"), "查询固件转向能力")
+             self._schedule_par_retry()
+@@ -1094,10 +1065,11 @@
+         if s.startswith("PAR:"):
+             self._par_seen = True
+             caps = s.split()
+-            self._turn_supported = "TURN=1" in caps or "TURN=2" in caps
+-            self._motion_closed_loop = "MOTION=2" in caps
++            self._pid_compatible = "CTRL=PID_STEP" in caps and "PROFILE=7" in caps
++            self._turn_supported = self._pid_compatible and ("TURN=1" in caps or "TURN=2" in caps)
++            self._motion_closed_loop = "MOTION=3" in caps
+             # 主界面前后使用 SP；旧 ^ 档位通路不再复用。
+-            self._distance_supported = "DIST=1" in caps
++            self._distance_supported = self._pid_compatible and "DIST=1" in caps
+             self._move_supported = self._distance_supported
+             if self._distance_supported and self._distance_status == "等待定距固件回显":
+                 self._distance_status = "就绪，点击执行指定距离"
+@@ -1245,6 +1217,8 @@
+ 
+     async def _persist_sequence(self, command, label):
+         """整词命令 -> 等车端写完 flash -> 再问一次 ?，用 SAVED= 刷新提示。"""
++        if not self._require_pid_profile():
++            return
+         if not await self.ble.send(command):
+             self.status.setText(f"{label}下发失败")
+             return
+@@ -1291,6 +1265,8 @@
+         self.send_code(cn)
+ 
+     def send_code(self, cn):
++        if not self._require_pid_profile():
++            return
+         info = self.ctrl[cn]
+         v = float(info["box"].text())
+         self.param_val[cn] = v
+@@ -1299,6 +1275,8 @@
+         self.run_coro(self.ble.send(cmd), cmd)
+ 
+     def send_all(self):
++        if not self._require_pid_profile():
++            return
+         commands = []
+         for cn, *_ in PARAMS:
+             info = self.ctrl[cn]
+@@ -1335,6 +1313,8 @@
+     # ---------- hybrid 预设 ----------
+     def apply_preset(self, preset_name):
+         """预设按钮：把值写进输入框/滑块，再按顺序发已有文本命令，最后发 ? 回读。"""
++        if not self._require_pid_profile():
++            return
+         items = dict(PRESETS).get(preset_name)
+         if not items:
+             return
+@@ -1387,6 +1367,12 @@
+             text += " — P/D→角度环，K/I/N/X/Y/M/J/E/W/F/G→cascade 均生效"
+         self.scheme_label.setText(text)
+         self.scheme_label.setStyleSheet(style)
++
++    def _require_pid_profile(self):
++        if getattr(self, "_pid_compatible", False):
++            return True
++        self.status.setText("等待 PID_STEP / PROFILE=7 回显；当前固件参数单位不匹配，未下发")
++        return False
+ 
+     # ---------- O 快速调整 ----------
+     def _sync_o_quick(self, *_a):
+--- before/software/firmware/platformio.ini
++++ after/software/firmware/platformio.ini
+@@ -1,5 +1,5 @@
+ [platformio]
+-default_envs = wsc
++default_envs = pid_step
+ ; 工程位于中文路径（D:\AI项目总库\...），arm-none-eabi-ld 无法创建含 CJK 的
+ ; firmware.map，链接会报 “cannot open map file”。把构建目录放到纯 ASCII 路径即可，
+ ; 源码路径不需要改。构建产物：%USERPROFILE%\.platformio\build\pinghengche\
+@@ -17,34 +17,13 @@
+     sparkfun/SparkFun BMI270 Arduino Library@1.0.3
+     teemuatlut/TMCStepper@^0.7.3
+ 
+-; ============================================================
+-; scheme 1（Wangshucai 串级迁移）专用构建环境：继承默认 env，仅追加 -DCONTROL_SCHEME=1。
+-; 日常默认 env 已指定为 wsc；black_f407zg 留作旧方案显式构建对照。
+-; 用法：pio run -d software/firmware -e wsc -t upload
+-; 注意：PlatformIO 的子 env 不继承父 env 的 build_flags（这里是整段替换）。默认 env 目前没有
+-;   build_flags；若以后给它加了，这里要改成 "${env:black_f407zg.build_flags} -DCONTROL_SCHEME=1 ..."。
+-;
+-; 2026-11-26 混合结构：
+-;   wsc      = 混合模式（WSC_INTERNAL_VELOCITY_LOOP=0）：WSC 只做角度 PD（面板 P/D），
+-;              速度反馈走外部 cascade 编码器速度环 + 位置环（外环输出 → targetBalanceAngle → WSC 的 O 偏置）。
+-;   wsc_orig = 原方案对照（WSC_INTERNAL_VELOCITY_LOOP=1）：WSC 自带速度项（面板 K/I → vkp=K*400/vki=I*70），
+-;              平衡点用机械平衡角 O。仅用于 A/B 对照，日常不烧。
+-; ============================================================
+-[env:wsc]
++
++build_src_filter = +<*> -<control/scheme_wsc.cpp> -<control/scheme_lqr.cpp> -<remote/motion_drive.cpp>
++
++[env:pid_step]
+ extends = env:black_f407zg
+-build_flags = -DCONTROL_SCHEME=1 -DWSC_INTERNAL_VELOCITY_LOOP=0
++build_flags = -DCONTROL_SCHEME=3
+ 
+-[env:wsc_orig]
+-extends = env:black_f407zg
+-build_flags = -DCONTROL_SCHEME=1 -DWSC_INTERNAL_VELOCITY_LOOP=1
+-
+-; ============================================================
+-; wsc_uart：可直接烧录的“第二条串口（Jetson 有线链路）”环境。
+-;   JETSON_UART=2        → USART2，RX=PA3 / TX=PA2（PA2 接 Jetson 40-pin pin10，PA3 接 pin8，GND 共地）
+-;   JETSON_FRAME_MODE=0  → D/G 文本帧：逐字节镜像蓝牙出口，Jetson 现成 R1 桥接包零改动可用
+-; 烧录：pio run -d software/firmware -e wsc_uart -t upload
+-; 说明：默认 env 与 `-e wsc` 不受影响（JETSON_UART 默认 0 ⇒ 新增串口代码整段不编译）。
+-; ============================================================
+-[env:wsc_uart]
+-extends = env:black_f407zg
+-build_flags = -DCONTROL_SCHEME=1 -DWSC_INTERNAL_VELOCITY_LOOP=0 -DJETSON_UART=2 -DJETSON_FRAME_MODE=0
++[env:pid_step_uart]
++extends = env:pid_step
++build_flags = -DCONTROL_SCHEME=3 -DJETSON_UART=2 -DJETSON_FRAME_MODE=0
+--- before/software/firmware/src/control/balance.cpp
++++ after/software/firmware/src/control/balance.cpp
+@@ -1,315 +1,80 @@
+ #include "control/balance.h"
++#include "control/cascade.h"
++#include "control/speed_est.h"
++#include "control/step_pid.h"
+ 
+-#include "control/cascade.h"     // clearMotionIntegrator()：故障/保护路径清速度积分与位置参考
+-#include "control/speed_est.h"  // resetSpeedEstimator()：故障/保护路径清位置差分估计历史
+-
+-#if CONTROL_SCHEME == 1
+-#include "control/scheme_wsc.h"
+-#endif
+-
+-// ============================================================
+-// 全局状态定义（core/state.h 的 extern 在此落地，必须在全局作用域）
+-// 以下声明全部从 main.cpp 原样搬出，初始值未改。
+-// ============================================================
+-// 整体平衡方向
+-// balanceDirection：直立 PD 输出方向系数 ｜ 无量纲 ±1 ｜ 当前 -1（实测定向；翻号=整台车反向推）｜
+-//   写：无（编译期常量）｜ 读：updateBalance 算 P/D 项 ｜ 400Hz。
+-int balanceDirection = - 1;
+-// ============================================================
+-// 机械平衡角
+-// ============================================================
+-// balanceAngleOffset：机械平衡角 O ｜ 单位 deg ｜ 默认 2.99（随装配/上电漂移；实测定 4.24 会漂 +28.5mm/s）｜
+-//   写：panel O/LOAD/DEF、flash 读回 ｜ 读：updateAuthority 的相对基准、main 倒地判据、remote 位置/点动、遥测 ｜ 400Hz 级。
+-//   死区判定在 updateBalance 里用 |targetBalanceAngle - pitch|，与本基准无关。
+-#if CONTROL_SCHEME == 1
+-// scheme 1（WSC 混合）：2026-11-26 用户面板实测标定值，固化进代码（用户要求）
+-float balanceAngleOffset = 2.00f;  // 2026-12-01：采用用户最近记录的O=2作为本次默认。
+-#else
+-float balanceAngleOffset = 2.99f;  // 用户面板参数 O：上电默认平衡目标角。
+-#endif
+-// 2026-11-19 实测定为 2.99（烧录重启后二分：4.24 会漂 +28.5mm/s，2.99 时 −0.11mm/s）。
+-// 注意 O 是随装配/上电变化的量：每次上电先 `?` 看 O=，再用 ble_find_o.py 重测；
+-// 闪存里有 SAVED 记录时，本默认值只在擦除后首次启动才生效。
+-// 历史：2026-11-12 曾因"O=4 持续单侧倾倒"降到 2.0，11-19 找到真因是 N=2.0（见 MAX_SPEED_ANGLE）。
+-// ============================================================
+-// PID参数
+-// ============================================================
+-// ------------------------------------------------------------
+-// 直立环 PD
+-// ------------------------------------------------------------
+-// balanceKp：直立环 P 增益 ｜ 单位 Hz/deg（乘 R 后成为 Hz/100Hz 增量）｜ 默认 1000 ｜
+-//   写：panel P/LOAD/DEF ｜ 读：updateBalance ｜ 400Hz。
+-#if CONTROL_SCHEME == 1
+-// scheme 1（WSC 混合）：P=600 实测试出（用户要求固化）；P/D 只作用于 WSC 角度环
+-float balanceKp = 600.0f;  // 直立环P：角度误差1°→STEP加速度原始输出
+-#else
+-float balanceKp = 1000.0f;  // 直立环P：角度误差1°→STEP加速度原始输出
+-#endif
+-// balanceKd：直立环 D 增益 ｜ 单位 Hz/(deg/s) ｜ 默认 100 ｜ 写：panel D/LOAD/DEF ｜ 读：updateBalance ｜ 400Hz。
+-//   边界：D 项与 P 项同乘 balanceDirection；角速度含符号，正反馈会自激，参数只能实测定。
+-#if CONTROL_SCHEME == 1
+-float balanceKd = 2.0f;  // 直立环D：角速度阻尼（scheme 1 实测 D=2；WSC 混合模式）
+-#else
+-float balanceKd = 100.0f;  // 直立环D：角速度阻尼
+-#endif
+-// 直立环最终输出限幅 Hz（finalBalanceOutput 钳位）。防大角度时输出冲到±25kHz超高频失步抱死。
+-// 注意：限幅不能太小（试过±2000/±4000站不住=恢复力被砍），12000 是折中值。
+-// BALANCE_OUTPUT_LIMIT_HZ：直立最终输出绝对限幅 ｜ 单位 Hz ｜ 默认 1750（≈109mm/s；1Hz=0.0625mm/s）｜
+-//   写：panel L/LOAD/DEF ｜ 读：updateBalance 积分后钳位、remote 转向上限计算 ｜ 400Hz。
+-//   （注：旧描述里的 12000 是历史值，以当前常量 1750 为准；限幅对象是“积分后的 STEP 频率”，不是每拍增量。）
+-float BALANCE_OUTPUT_LIMIT_HZ = 9999.0f;  // 当前试调基线L=9999，沿用最近记录；上方1750为历史默认。
+-// 8/21 输出斜坡限速：每控制周期(2.5ms) finalBalanceOutput 最多变化这么多Hz。
+-// 修复"运行中突然卡死"(失步)：2000/4000限幅站不住(砍恢复力)，30000等效无限幅能站但
+-// 大角度瞬间0→25kHz失步卡死。斜坡+12000限幅：保留恢复力且电机加速跟得上。
+-// 成熟步进平衡结构：直立PD不再直接指定STEP速度，而是每10ms给速度增加一个增量。
+-// S为100Hz每次允许的最大频率增量；40Hz/update = 4000Hz/s。
+-// BALANCE_OUTPUT_SLEW_HZ（S）：每个 100Hz 端点允许的 STEP 频率增量上限 ｜ 单位 Hz/update ｜ 默认 100（=10000Hz/s）｜
+-//   写：panel S/LOAD/DEF ｜ 读：updateBalance 100Hz 端点（balanceAccelEffectiveLimit 初值）｜ 100Hz。
+-//   （注：旧描述“每控制周期 2.5ms 最多变化这么多”与当前实现不符，以代码为准：本值限的是 100Hz 端点增量，
+-//    400Hz 实际每小步只执行该增量的 1/4；旧注释里 12000/30000 也是历史限幅值。）
+-float BALANCE_OUTPUT_SLEW_HZ = 100.0f;
+-// BALANCE_ACCEL_SCALE（R）：直立 PD 输出→频率增量的比例 ｜ 无量纲 ｜ 默认 0.10 ｜
+-//   写：panel R/LOAD/DEF ｜ 读：updateBalance（balanceAccelRawOutput=R*balanceOutput，单位 Hz/100Hz 端点）｜ 100Hz。
+-float BALANCE_ACCEL_SCALE = 0.10f;  // 蓝牙R：直立PD输出到每次STEP频率增量的比例
+-// 角度死区：|pitch - targetBalanceAngle| < 该值时，直立环输出0（电机不顶）
+-// 死区越大越不易震荡，但偏了拉不回来；越小纠偏越积极。当前0.5°：8/21从3°→1.5°→0.5°逐步调小
+-// BALANCE_ANGLE_DEADBAND_DEG（Z）：直立角度死区 ｜ 单位 deg ｜ 默认 0.0 ｜
+-//   死区内 P 项误差置零、保留 D 阻尼；死区越大越不晃但偏了拉不回来。
+-//   写：panel Z/LOAD/DEF ｜ 读：updateBalance ｜ 400Hz。
+-//   （注：旧注释“当前 0.5°”与当前默认值 0.0 不符，以代码为准（面板可改，8/21 曾从 3°→1.5°→0.5° 调小）。）
+-float BALANCE_ANGLE_DEADBAND_DEG = 0.0f;
+-// 高速驱动保护：只限制"继续加速"，不限制制动/反向所需的增量。
+-// B=保护启动频率，H=高速继续加速的每10ms最大频率增量。
+-// HIGH_SPEED_ACCEL_START_HZ（B）：高速加速保护启动频率 ｜ 单位 Hz（|integratedMotorSpeedCommand| 门限）｜ 默认 1000 ｜
+-//   写：panel B/LOAD/DEF ｜ 读：updateBalance 100Hz 端点 ｜ 100Hz。
+-float HIGH_SPEED_ACCEL_START_HZ = 1000.0f;
+-// HIGH_SPEED_ACCEL_LIMIT_HZ（H）：高速段“继续同向加速”的增量上限 ｜ 单位 Hz/update ｜ 默认 40（=4000Hz/s）｜
+-//   写：panel H/LOAD/DEF ｜ 读：updateBalance 100Hz；只收紧同向加速，制动/反向不限制 ｜ 100Hz。
+-float HIGH_SPEED_ACCEL_LIMIT_HZ = 40.0f;
+-// ============================================================
+-// 控制变量
+-// ============================================================
+-// targetBalanceAngle：直立环目标倾角 ｜ 单位 deg ｜ 写：updateAuthority 每 400Hz 拍、setup/故障清零 ｜
+-//   读：updateBalance 算角度误差、手动通路 seed、遥测第3列 ｜ 400Hz。
+-//   （注：旧注释“初始值 4.0，与 balanceAngleOffset 一致”与当前 O=2.99 不符；且 main setup 会用 O 覆盖，
+-//    4.0 只在 setup 之前的瞬间有意义，以代码为准。）
+-float targetBalanceAngle = 4.0f;  // 初始值：与 balanceAngleOffset 一致
+-// balanceOutput：直立 PD 原始输出 = P+D ｜ 单位 Hz（等效）｜ 写：updateBalance 400Hz ｜
+-//   读：速度预测 Q 计算、遥测第6列、diag 窗口 ｜ 400Hz。
+-float balanceOutput = 0.0f;
+-// balancePOutput：直立 P 项 = dir*Kp*有效角度误差 ｜ 单位 Hz ｜ 写：updateBalance ｜ 读：遥测第4列 ｜ 400Hz。
+-float balancePOutput = 0.0f;
+-// balanceDOutput：直立 D 项 = dir*(-Kd*gyroPitchRate) ｜ 单位 Hz ｜ 写：updateBalance ｜ 读：遥测第5列 ｜ 400Hz。
+-float balanceDOutput = 0.0f;
+-// 直立PD + 速度直接STEP阻尼后的最终前后控制量
+-// finalBalanceOutput：直立最终前后输出（积分后、L 限幅后）｜ 单位 Hz ｜ 写：updateBalance 400Hz、故障清零 ｜
+-//   读：mixMotors（左右轮共模）、转向环限幅计算、遥测第14列 ｜ 400Hz。
+-float finalBalanceOutput = 0.0f;
+-// mixedBalanceOutput：限幅前输出（增量积分后的 STEP 目标频率）｜ 单位 Hz ｜ 写：updateBalance ｜ 读：限幅、遥测第12列 ｜ 400Hz。
+-float mixedBalanceOutput = 0.0f;
+-// limitedBalanceOutput：总限幅（±L）后输出 ｜ 单位 Hz ｜ 写：updateBalance ｜ 读：finalBalanceOutput 赋值、遥测第13列 ｜ 400Hz。
+-float limitedBalanceOutput = 0.0f;
+-// balanceAccelRawOutput：100Hz 端点未限幅频率增量 = R*balanceOutput ｜ 单位 Hz/update ｜ 写：updateBalance ｜
+-//   读：限幅计算、遥测第31列（量化直立 PD 有多猛）｜ 100Hz。
+-float balanceAccelRawOutput = 0.0f;  // 100Hz本次未限幅STEP频率增量 Hz/update
+-// balanceAccelLimitedOutput：经 S/H/换向软窗口限幅后的增量 ｜ 单位 Hz/update ｜ 写：updateBalance ｜
+-//   读：均分小步、遥测第32列 ｜ 100Hz。
+-float balanceAccelLimitedOutput = 0.0f;  // 100Hz加速度限幅后的增量 Hz/update
+-// balanceAccelEffectiveLimit：本拍实际增量限幅（S 或 H，软窗口再乘 0.25）｜ 单位 Hz/update ｜
+-//   写：updateBalance ｜ 读：限幅、遥测第39列 ｜ 100Hz。
+-float balanceAccelEffectiveLimit = 0.0f;  // 本拍实际使用的增量限幅 Hz/update
+-// highSpeedAccelProtectionActive：高速加速保护本次是否生效 ｜ bool ｜ 写：updateBalance ｜
+-//   读：当前无读者（诊断保留）｜ 100Hz。
++// P,D: m/s² per rad and per rad/s. S: m/s². L: STEP Hz.
++// The remaining historical fields are diagnostics/protocol slots, not controllers.
++int balanceDirection = -1;
++float balanceAngleOffset = 2.0f;
++float balanceKp = 50.0f;
++float balanceKd = 5.0f;
++float BALANCE_OUTPUT_LIMIT_HZ = 9999.0f;
++float BALANCE_OUTPUT_SLEW_HZ = 0;
++float BALANCE_ACCEL_SCALE = 0;
++float BALANCE_ANGLE_DEADBAND_DEG = 0;
++float HIGH_SPEED_ACCEL_START_HZ = 0;
++float HIGH_SPEED_ACCEL_LIMIT_HZ = 0;
++float targetBalanceAngle = 2.0f;
++float balanceOutput = 0;
++float balancePOutput = 0;
++float balanceDOutput = 0;
++float finalBalanceOutput = 0;
++float mixedBalanceOutput = 0;
++float limitedBalanceOutput = 0;
++float balanceAccelRawOutput = 0;
++float balanceAccelLimitedOutput = 0;
++float balanceAccelEffectiveLimit = 0;
+ bool highSpeedAccelProtectionActive = false;
+-// balanceAccelSubstepOutput：100Hz 端点增量均分到 4 个 400Hz 小步后的值 ｜ 单位 Hz/2.5ms ｜ 写/读：updateBalance ｜ 400Hz。
+-float balanceAccelSubstepOutput = 0.0f;  // 把一个100Hz端点增量均分到4个400Hz小步
+-// integratedMotorSpeedCommand：对增量积分得到的 STEP 目标频率 ｜ 单位 Hz ｜ 范围 ±BALANCE_OUTPUT_LIMIT_HZ ｜
+-//   写：updateBalance 400Hz ｜ 读：加速保护判据、遥测第33列 ｜ 400Hz。
+-float integratedMotorSpeedCommand = 0.0f;  // 对增量积分得到的STEP目标频率 Hz
+-// balanceAccelDivider：400Hz→100Hz 分频计数 ｜ 0~BALANCE_ACCEL_UPDATE_DIVIDER-1 ｜ 写/读：updateBalance ｜ 400Hz。
++float balanceAccelSubstepOutput = 0;
++float integratedMotorSpeedCommand = 0;
+ uint8_t balanceAccelDivider = 0;
+-// lastFinalBalanceOutput：finalBalanceOutput 的上一拍副本 ｜ 单位 Hz ｜ 写：updateBalance/clearOutputDiagnostics ｜
+-//   读：当前无读者（历史诊断）｜ 400Hz。
+-float lastFinalBalanceOutput = 0.0f;
+-// 换向软过渡状态（见 updateBalanceLoop）
+-// prevIntegratedSpeedCmdSign：上一拍 integratedMotorSpeedCommand 的符号（-1/0/1，±1Hz 死区）｜ 无量纲 ｜
+-//   写/读：updateBalance 换向检测 ｜ 400Hz。
+-int32_t prevIntegratedSpeedCmdSign = 0;  // 上一端点周期 integratedMotorSpeedCommand 符号
+-// reversalSoftTicksRemaining：换向软窗口剩余端点拍数 ｜ 单位 100Hz 拍（0~25，1 拍=10ms）｜
+-//   写：updateBalance 检测到换向时置 REVERSAL_SOFT_TICKS(25)=250ms ｜ 读：每端点递减、诊断命令 ! ｜ 100Hz。
+-uint16_t reversalSoftTicksRemaining = 0;  // 换向后剩余软过渡端点周期数
+-
+-// 倒地保护连续确认计数
+-// fallConfirmCount：倒地确认连续帧计数 ｜ 单位 帧（0~255）｜ 写：main.cpp loop ｜
+-//   读：main.cpp 确认倒地（>=FALL_CONFIRM_COUNT=8）｜ 400Hz。
++float lastFinalBalanceOutput = 0;
++uint16_t reversalSoftTicksRemaining = 0;
+ uint8_t fallConfirmCount = 0;
+ 
++float MAX_WHEEL_ACCEL_MPS2 = 4.0f;
+ namespace control {
+-
+-// ============================================================
+-// 直立环 PD
+-// ============================================================
+-// updateBalance：400Hz 直立环（无参/无返回）。调用：main.cpp loop 每拍。
+-// 顺序与算式：
+-// ① angleError=targetBalanceAngle-pitch；连续死区：死区外扣掉 Z 宽度，死区内 P 误差=0（D 保留）；
+-// ② P=balanceDirection*balanceKp*effErr（单位 Hz）；D=balanceDirection*(-balanceKd*gyroPitchRate)；
+-//    balanceOutput=P+D；
+-// ③ 每 4 拍（100Hz）算端点增量：raw=R*balanceOutput；限幅=S，若 |integrated|>=B 且同向加速则改用 H；
+-//    换向软窗口内限幅再×0.25；limited=clamp(raw,±limit)；substep=limited/4；
+-// ④ 每 400Hz 拍：candidate=integrated+substep，若符号翻转（±1Hz 判定）且不在软窗口则把 substep 再×0.25
+-//    并置软窗口 25 拍；integrated+=substep；
+-// ⑤ 绝对限幅：integrated 夹到 ±BALANCE_OUTPUT_LIMIT_HZ；mixed/limited=该值；final=limited。
+-// 边界/顺序要点：角度 PD 先按比例转成“增量”，限幅在积分之前（防失步），绝对限幅在积分之后（防超速）；
+-//   NaN 不在此处理（上游 pitch/gyro 均为有限值，电机侧 commandStepOutput 还会再兜底 NaN）。
+-//   integrated 是增量积分状态，停机清零后由 PD 重新爬升，不会保留旧速度。
+-void updateBalance() {
+-  float angleError = targetBalanceAngle - pitch;
+-  // --------------------------------------------------------
+-  // 1. 直立PD
+-  // --------------------------------------------------------
+-  // 连续角度死区：死区外扣除死区宽度，避免 P 项在边界从 0 突跳。
+-  // 死区内只将 P 项误差置零，保留陀螺仪 D 阻尼来抑制车体晃动。
+-  float effectiveAngleError = 0.0f;
+-  if (angleError > BALANCE_ANGLE_DEADBAND_DEG) {
+-    effectiveAngleError = angleError - BALANCE_ANGLE_DEADBAND_DEG;
+-  } else if (angleError < - BALANCE_ANGLE_DEADBAND_DEG) {
+-    effectiveAngleError = angleError + BALANCE_ANGLE_DEADBAND_DEG;
+-  }
+-  balancePOutput = balanceDirection * balanceKp * effectiveAngleError;
+-  balanceDOutput = balanceDirection * (- balanceKd * gyroPitchRate);
+-  balanceOutput = balancePOutput + balanceDOutput;
+-  // --------------------------------------------------------
+-  // 2. 直接速度/位置修正权限
+-  //
+-  // 与目标角使用同一个 outerLoopAuthority。
+-  // 大角度时速度环和位置环全部退出。
+-  // --------------------------------------------------------
+-  // --------------------------------------------------------
+-  // 3. 步进电机加速度式直立控制
+-  //
+-  // B-ROBOT类成熟结构：直立PD给出速度增量，累加后才得到STEP频率。
+-  // 100Hz计算下一个频率端点；端点增量在随后的4个400Hz周期线性执行。
+-  // 这样R/S/B/H/L和每10ms累计变化量均保持不变，只消除频率阶跃。
+-  // --------------------------------------------------------
+-  balanceAccelDivider++;
+-  if (balanceAccelDivider >= BALANCE_ACCEL_UPDATE_DIVIDER) {
+-    balanceAccelDivider = 0;
+-    // 100Hz 端点增量 = R[无量纲] × PD[Hz] ⇒ 单位 Hz/update；S/H/软窗口限的正是这个增量。
+-    balanceAccelRawOutput = BALANCE_ACCEL_SCALE * balanceOutput;
+-    // 低速时保留 S 的完整纠偏能力；只有已经处于高速、且本拍仍在
+-    // 朝同一方向继续加速时，才收紧增量，避免STEP频率再陡升而丢步。
+-    // 反向增量是制动，始终使用 S，不能被这层保护削弱。
+-    balanceAccelEffectiveLimit = BALANCE_OUTPUT_SLEW_HZ;
+-    highSpeedAccelProtectionActive = false;
+-    const bool acceleratingFurther = integratedMotorSpeedCommand * balanceAccelRawOutput > 0.0f;
+-    if (fabsf(integratedMotorSpeedCommand) >= HIGH_SPEED_ACCEL_START_HZ && acceleratingFurther) {
+-      balanceAccelEffectiveLimit = HIGH_SPEED_ACCEL_LIMIT_HZ;
+-      if (balanceAccelEffectiveLimit > BALANCE_OUTPUT_SLEW_HZ) balanceAccelEffectiveLimit = BALANCE_OUTPUT_SLEW_HZ;
+-      highSpeedAccelProtectionActive = true;
+-    }
+-    // 换向软过渡生效：翻转后的窗口内把增量限幅再压小一档
+-    if (reversalSoftTicksRemaining > 0) {
+-      reversalSoftTicksRemaining--;
+-      balanceAccelEffectiveLimit *= REVERSAL_SOFT_LIMIT_SCALE;
+-    }
+-    balanceAccelLimitedOutput = balanceAccelRawOutput;
+-    if (balanceAccelLimitedOutput > balanceAccelEffectiveLimit) balanceAccelLimitedOutput = balanceAccelEffectiveLimit;
+-    else if (balanceAccelLimitedOutput < - balanceAccelEffectiveLimit) balanceAccelLimitedOutput = - balanceAccelEffectiveLimit;
+-    balanceAccelSubstepOutput = balanceAccelLimitedOutput / (float) BALANCE_ACCEL_UPDATE_DIVIDER;
+-  }
+-  // 最小平滑层：每2.5ms推进原100Hz端点增量的1/4。
+-  // 不重新计算PD，不改变端点、总斜率或任何现有调参量。
+-  float stepIncrement = balanceAccelSubstepOutput;
+-  // 400Hz 小步：每 2.5ms 只推进 100Hz 端点增量的 1/4，使 STEP 频率连续变化而不是阶跃。
+-  float candidateSpeed = integratedMotorSpeedCommand + stepIncrement;
+-  int nextSign = candidateSpeed > 1.0f ? 1: (candidateSpeed < - 1.0f ? - 1: 0);
+-  if (nextSign != 0 && prevIntegratedSpeedCmdSign != 0 && nextSign != prevIntegratedSpeedCmdSign) {
+-    if (reversalSoftTicksRemaining == 0) {
+-      balanceAccelSubstepOutput *= REVERSAL_SOFT_LIMIT_SCALE;
+-      balanceAccelLimitedOutput *= REVERSAL_SOFT_LIMIT_SCALE;
+-      balanceAccelEffectiveLimit *= REVERSAL_SOFT_LIMIT_SCALE;
+-      stepIncrement = balanceAccelSubstepOutput;
+-    }
+-    reversalSoftTicksRemaining = REVERSAL_SOFT_TICKS;
+-  }
+-  integratedMotorSpeedCommand += stepIncrement;
+-  int actualSign = integratedMotorSpeedCommand > 1.0f ? 1: (integratedMotorSpeedCommand < - 1.0f ? - 1: 0);
+-  if (actualSign != 0) prevIntegratedSpeedCmdSign = actualSign;
+-  if (integratedMotorSpeedCommand > BALANCE_OUTPUT_LIMIT_HZ) integratedMotorSpeedCommand = BALANCE_OUTPUT_LIMIT_HZ;
+-  else if (integratedMotorSpeedCommand < - BALANCE_OUTPUT_LIMIT_HZ) integratedMotorSpeedCommand = - BALANCE_OUTPUT_LIMIT_HZ;
+-  mixedBalanceOutput = integratedMotorSpeedCommand;
+-  if (mixedBalanceOutput > BALANCE_OUTPUT_LIMIT_HZ) limitedBalanceOutput = BALANCE_OUTPUT_LIMIT_HZ;
+-  else if (mixedBalanceOutput < - BALANCE_OUTPUT_LIMIT_HZ) limitedBalanceOutput = - BALANCE_OUTPUT_LIMIT_HZ;
+-  else limitedBalanceOutput = mixedBalanceOutput;
+-  // 频率已经由100Hz加速度积分平滑变化，不再对结果做第二次slew。
+-  finalBalanceOutput = limitedBalanceOutput;
+-  lastFinalBalanceOutput = finalBalanceOutput;
+-#if CONTROL_SCHEME == 1
+-  // scheme 1：Wangshucai 串级方案直接给电机 STEP 频率（参考工程 Turn=0 ⇒ 左右同值）
+-  {
+-    float wscM1Hz = 0.0f;
+-    float wscM2Hz = 0.0f;
+-    // 混合结构（2026-11-26）：平衡点实参由机械平衡角 O 改为 targetBalanceAngle
+-    // （= O + outerLoopAuthority*(速度环修正 + 前馈)）。即 WSC 角度环只负责"内环"，
+-    // 速度/位置"外环"复用现有 cascade：编码器速度环 + 位置环 → 倾角修正 → 本目标角。
+-    // WSC 内部速度项同时关闭（WSC_INTERNAL_VELOCITY_LOOP=0，见 scheme_wsc.h），避免两套速度环打架。
+-    // targetBalanceAngle 由 100Hz outerLoop() 末尾 updateAuthority() 更新，400Hz 读取是
+-    // scheme 0 的既有用法（同一个全局量），不新增全局变量。
+-    // 接口 SP 语义：>0 = 后退；内部 speedCmd 正方向 = 前进，故取负还原接口值。
+-    // 混合模式下 WSC 内部速度环关闭，spInterface 只影响其内部状态、不产生输出（保留原调用不变）。
+-    scheme_wsc::update(pitch, gyroPitchRate, targetBalanceAngle,
+-                       - speedCmd, 400.0f, wscM1Hz, wscM2Hz);
+-    float wscCommon = 0.5f * (wscM1Hz + wscM2Hz);
+-    if (wscCommon > BALANCE_OUTPUT_LIMIT_HZ) wscCommon = BALANCE_OUTPUT_LIMIT_HZ;
+-    else if (wscCommon < - BALANCE_OUTPUT_LIMIT_HZ) wscCommon = - BALANCE_OUTPUT_LIMIT_HZ;
+-    mixedBalanceOutput = wscCommon;
+-    limitedBalanceOutput = wscCommon;
+-    finalBalanceOutput = wscCommon;
+-    lastFinalBalanceOutput = finalBalanceOutput;
+-  }
+-#endif
+-
++static StepPid wheelController;
++void resetWheelController() {
++  wheelController.reset();
++  integratedMotorSpeedCommand = 0;
++  finalBalanceOutput = mixedBalanceOutput = limitedBalanceOutput = lastFinalBalanceOutput = 0;
+ }
+ 
+-// ============================================================
+-// 停机/故障统一清零：控制侧输出与积分（原 clearControlOutputDiagnostics 的控制部分）
+-// ============================================================
+-// clearOutputDiagnostics：停机/故障统一清零控制侧输出与积分（无参/无返回）。
+-// 清零项：P/D/PD 输出、turnOutput、遥测快照、位置目标/误差、mixed/limited/final、增量及其限幅、
+-//   integrated、换向状态、分频计数、lastFinalBalanceOutput。
+-// 调用：main 的倒地/掉拍/IMU 失效/欠压路径（400Hz 事件）｜ 注意 turnOutput 定义在 remote 但历史上一并清零。
+-void clearOutputDiagnostics() {
+-  balancePOutput = 0.0f;
+-  balanceDOutput = 0.0f;
+-  balanceOutput = 0.0f;
+-  turnOutput = 0.0f;
+-  telemetrySpeedSnapshot100Hz = 0.0f;  // 遥测第19列快照（原预测速度列位）
+-  positionSpeedTarget = 0.0f;
+-  positionError = 0.0f;
+-  mixedBalanceOutput = 0.0f;
+-  limitedBalanceOutput = 0.0f;
+-  finalBalanceOutput = 0.0f;
+-  balanceAccelRawOutput = 0.0f;
+-  balanceAccelLimitedOutput = 0.0f;
+-  balanceAccelEffectiveLimit = 0.0f;
+-  highSpeedAccelProtectionActive = false;
+-  balanceAccelSubstepOutput = 0.0f;
+-  integratedMotorSpeedCommand = 0.0f;
+-  prevIntegratedSpeedCmdSign = 0;
+-  reversalSoftTicksRemaining = 0;
+-  balanceAccelDivider = 0;
+-  lastFinalBalanceOutput = 0.0f;
+-  // 运动控制 v2：速度积分清零 + 位置斜坡目标锁到当前实际位置。
+-  // 三条保护路径（IMU 失效 / 倒地 / 掉拍）都经本函数，因此在这里统一清，后面不会用旧账推车。
+-  clearMotionIntegrator();
+-  // 2026-11-23 Phase A（L2）：故障复位补全 —— 清 SP 速度指令与位置差分估计历史。
+-  // 原来只清积分/位置参考，speedCmd 会留到恢复后第一拍继续推车；
+-  // posDiff 历史（posDiffSpeed/posDiffRef/分频/不一致计数）也没有复位入口。
+-  speedCmd = 0.0f;
+-  resetSpeedEstimator();
+-#if CONTROL_SCHEME == 1
+-  scheme_wsc::reset();
+-#endif
++void updateBalance() {
++  // Existing odometry/STEP coordinates are positive backward; SP internally is forward-positive.
++  constexpr float radiansPerDegree = 0.017453292519943295f;
++  constexpr float mpsPerSpeedUnit = 20.0f / 10800.0f;
++  constexpr float metresPerStep = 0.0000625f;
++  targetBalanceAngle = balanceAngleOffset;  // no velocity-to-tilt controller
++  speedError = targetForwardSpeed + vehicleSpeed;
++  const float velocity = wheelController.update(
++      (pitch-balanceAngleOffset)*radiansPerDegree, gyroPitchRate*radiansPerDegree,
++      vehicleSpeed*mpsPerSpeedUnit, -targetForwardSpeed*mpsPerSpeedUnit,
++      balanceKp, balanceKd, speedKp, MAX_WHEEL_ACCEL_MPS2,
++      fminf(BALANCE_OUTPUT_LIMIT_HZ,MAX_STEP_HZ)*metresPerStep, CONTROL_DT);
++  // Legacy wire slots retain their positions. Angular-correction slots stay zero.
++  speedPContribution = wheelController.velocityTerm;  // m/s²
++  speedIContribution = speedAngleCorrection = speedAngleUnclamped = speedAngleLimited = 0;
++  balancePOutput = wheelController.pitchTerm/metresPerStep;  // Hz/s
++  balanceDOutput = wheelController.rateTerm/metresPerStep;   // Hz/s
++  balanceOutput = balancePOutput+balanceDOutput;
++  balanceAccelRawOutput = wheelController.rawAcceleration;       // m/s²
++  balanceAccelLimitedOutput = wheelController.acceleration;      // m/s²
++  balanceAccelEffectiveLimit = MAX_WHEEL_ACCEL_MPS2;              // m/s²
++  integratedMotorSpeedCommand = velocity/metresPerStep;           // Hz (diagnostic mirror)
++  finalBalanceOutput = mixedBalanceOutput = limitedBalanceOutput = lastFinalBalanceOutput = integratedMotorSpeedCommand;
+ }
+ 
++void clearOutputDiagnostics() {
++  resetWheelController();
++  balancePOutput=balanceDOutput=balanceOutput=turnOutput=0;
++  balanceAccelRawOutput=balanceAccelLimitedOutput=balanceAccelSubstepOutput=0;
++  balanceAccelEffectiveLimit=MAX_WHEEL_ACCEL_MPS2;
++  telemetrySpeedSnapshot100Hz=positionSpeedTarget=positionError=0;
++  speedCmd=0;
++  clearMotionIntegrator();
++  resetSpeedEstimator();
++}
+ }  // namespace control
+--- before/software/firmware/src/control/balance.h
++++ after/software/firmware/src/control/balance.h
+@@ -1,26 +1,11 @@
+ #pragma once
+-// ============================================================
+-// control/balance.{h,cpp} — 直立 PD → finalBalanceOutput
+-// 含死区、限幅、换向软斜坡、加速度整形；不含任何 BLE/字符串。
+-// ============================================================
+ #include <Arduino.h>
+-
+ #include "core/cfg.h"
+ #include "core/state.h"
+ #include "core/util.h"
+ #include "control/motor.h"
+-
+ namespace control {
+-
+-// 原 updateBalanceLoop()：400Hz 直立环
+-// updateBalance：400Hz 直立环：角度 PD → 频率增量（100Hz 端点）→ 400Hz 小步积分 → 限幅输出 finalBalanceOutput。
+-//   无参/无返回 ｜ 调用：main.cpp loop 每拍 400Hz ｜ 写 balanceOutput/finalBalanceOutput 等全局量。
+-//   边界：增量先过 S/H/换向软限幅，绝对频率再过 L 限幅；不直接输出到电机（由 mixMotors 合成）。
+-void updateBalance();
+-
+-// 停机/故障统一清零：控制侧输出与积分（原 clearControlOutputDiagnostics 的控制部分）
+-// clearOutputDiagnostics：停机/故障统一清零控制侧输出与积分（无参/无返回）。
+-//   调用：main 的倒地/掉拍/IMU 失效/欠压路径（400Hz 事件）｜ 只清控制量与积分，不清远控状态机。
++void updateBalance();  // 400Hz: feedback -> acceleration -> wheel speed -> STEP Hz
++void resetWheelController();
+ void clearOutputDiagnostics();
+-
+-}  // namespace control
++}
+--- before/software/firmware/src/control/cascade.cpp
++++ after/software/firmware/src/control/cascade.cpp
+@@ -1,499 +1,88 @@
+ #include "control/cascade.h"
++#include "control/balance.h"
+ 
+-// ============================================================
+-// 全局状态定义（core/state.h 的 extern 在此落地，必须在全局作用域）
+-// ============================================================
+-// ------------------------------------------------------------
+-// 速度P直接STEP快速阻尼
+-//
+-// 用于解决“只改变目标角度，轮速响应滞后明显”的问题。
+-// 这一路直接叠加到直立环STEP频率输出，但权限受姿态限制。
+-// ------------------------------------------------------------
+-// speedLoopDirection：速度修正→目标角的符号 ｜ 无量纲 ±1 ｜ 当前 -1（2026-09-02 架空实测定反后翻号）｜
+-//   写：无（编译期常量）｜ 读：outerLoop、remote 点动方向 ｜ 100Hz。
+-//   **2026-11-23 实测更正**：-1 是"速度修正→目标角"这一层的极性约定，与 lean/点动方向映射共用，
+-//   **不要用改它来翻速度环方向**。内部速度指令与 vehicleSpeed/vehiclePosition 统一"向前=正"：
+-//   dir=-1 时 err>0（需要前进）→ P>0 → ×(-1) → 目标角低于 O → 前进；所以 **speedKp 必须为正**才是负反馈。
+-//   旧默认 K=-0.10 叠加 dir=-1 = 双重取负 = 正反馈（实测静置 20s：摆 139mm、漂移 +7.69mm/s、Δ 46.7° 触发保护）。
+-//   （注：上面“速度P直接STEP快速阻尼/叠加到直立环STEP频率输出”是已删除的 speedDirect 通道，
+-//    现在速度环只改目标倾角，不再直接叠加 STEP 频率。）
+-// speedLoopDirection：由 BODY_FORWARD_SIGN 推导（task-15 符号单点定义，禁止写死 ±1）。
+-//   推导依据：plant 为"corr>0 ⇒ +内部速度方向加速"时，负反馈要求 dir 与 plant 同号；
+-//   当前 BODY_FORWARD_SIGN=-1 ⇒ speedLoopDirection=-1（与 2026-09-02 架空实测及 11-23 稳定实测一致）。
+-int speedLoopDirection = BODY_FORWARD_SIGN > 0.0f ? 1 : - 1;
+-// 经典速度PI外环（改目标角）：speedAngleCorrection 叠加到目标平衡角，让车倾斜以移动。
+-// **闪存里已有 SAVE 记录时以下默认值不生效**（开机 paramsBoot 会用记录覆盖 RAM）；
+-//   影响面仅：新刷固件 / 擦除 flash / 发 DEF 命令。
+-// speedKp：速度环 P 增益（面板 K / SV 命令在线可调）｜ 单位 deg/(count/50ms) ｜ 默认 +0.10。
+-//   **极性（2026-11-23 实车修正）**：内部速度指令与 vehicleSpeed/vehiclePosition 统一"向前=正"，
+-//   而 P 之后还要乘 speedLoopDirection(-1)，所以 **K 必须为正**才是负反馈（K<0 = 双重取负 = 正反馈）。
+-//   实测（O=1.10，静置 20s）：K=+0.10 摆 7.2~8.0mm、漂移 +0.01mm/s（两次复现，最优）；
+-//   K=+0.20 摆 7.6mm/漂移 +0.26mm/s；K=+0.05 摆 32.7mm；K=0 摆 10.2mm；K=-0.10 摆 139mm/漂移 +7.69mm/s/Δ 46.7° 触发保护。
+-//   幅值依据：|K|=0.02 太小（SP=8 只给 0.16°，低于静摩擦破粘 0.5~0.7°）；|K|=0.10 在 SP±8 给 ±43mm 对称位移。
+-//   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop 100Hz。
+-float speedKp = 0.10f;  // 2026-11-23 极性修正：正值=负反馈（旧默认 -0.10 是正反馈，实车已复现失稳）。
+-// 2026-11-19（旧链路 K=-0.10，方向由"SP 不取反"抵消，位移结论仍可用）：|K|=0.02 太小（SP=8 只给 0.16°），
+-//   |K|=0.10 在 SP±8 给 +43.8/−43.0mm 对称位移（2% 差）；|K|≥0.20 猛冲（SV 0.20/0.30 实测 −47.9/−11.9mm/s）。
+-//   注意：以上只说明"幅值"，符号结论已作废 —— 正确极性是 K>0（见上）。
+-// speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（暂关；符号约定见下）｜
+-//   写：panel I/LOAD/DEF ｜ 读：outerLoop（条件积分+抗饱和）｜ 100Hz。
+-float speedKi = 0.0f;  // 暂关。**I 必须与 K 同号 = 正**（当前 K=+0.10，所以启用时 I 应为正）。
+-//   原因：P/I/D 三项相加后整体乘 speedLoopDirection(-1)；只有 I 与 K 同号，积分项才与 P 同向。
+-//   量级：≈ K/τ（τ=1~3s → I≈+0.03~+0.10）。
+-//   历史：2026-11-19 试过"加 I 变极限环/稳态反向"，那次用 I=+0.01/+0.02 配 K=-0.10（两者反号）——
+-//   失败是符号问题，不是 I 本身不行（2026-11-23 已确认正确极性为 K>0，I 应为正）。
+-// speedKd：速度环 D 增益（面板 E）｜ 单位 deg·s/(count/50ms) ｜ 默认 0 ｜ 写：panel E/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
+-//   注意不要与直立环 balanceKd 混淆：本值作用在 speedErrorDotFilt 上，单位差一个时间量纲。
+-float speedKd = 0.0f;
+-// MAX_SPEED_ANGLE（N）：速度修正目标角硬限幅 ｜ 单位 deg ｜ 默认 0.8（Phase A 回保守基线）：
+-//   N=2.0 时速度误差一大外环就反向拽 2° 翻车；0.8 起步 0.96° 截到 0.8°（仍破粘）、反向最大 0.8° 拽不翻。
+-//   写：panel N/LOAD/DEF ｜ 读：outerLoop 钳位、面板回显 ｜ 100Hz。
+-//   饱和点：|speedAngleUnclamped|>=N 即饱和；|K|=0.10 时对应 |speedError|>=N/|K|=8 count/50ms（≈14.8mm/s）。
+-float MAX_SPEED_ANGLE = 3.0f;  // 2026-12-01：沿用用户最近CSV的有效值，保持既有速度反馈量程。
+-// SPEED_INTEGRAL_LIMIT（W）：速度积分累积上限 ｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
+-//   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选钳位 ｜ 100Hz。
+-float SPEED_INTEGRAL_LIMIT = 50.0f;  // 速度PI积分累积上限（误差×秒，非deg）
+-// ------------------------------------------------------------
+-// 串级速度PI外环
+-//
+-// 控制结构：
+-//
+-// targetForwardSpeed
+-//        ↓
+-// 速度误差 = target - Kalman融合速度
+-//        ↓
+-// 速度直投（P×比例 + 积分Gain）→ 直接叠加STEP Hz（该通道已退出控制，仅历史说明）
+-//        ↓
+-// 直立PD（400Hz）
+-//        ↓
+-// STEP频率
+-//
+-// 速度外环每50ms执行一次 = 20Hz。
+-// （旧"速度PI→目标倾角→改targetBalanceAngle"路径已移除：见 .bak_deadcode_20260902）
+-// ------------------------------------------------------------
+-// （注：上方结构说明里的“速度外环每 50ms 执行一次 = 20Hz”与当前实现不符，以代码为准：
+-//   main.cpp 每 4 个 400Hz 拍调用一次 outerLoop = 100Hz/10ms；N 限幅仍是 deg，饱和点见 MAX_SPEED_ANGLE 注释。）
+-// （注：上方“旧速度PI→目标倾角→改 targetBalanceAngle 路径已移除”与当前实现不符：
+-//   现在 speedAngleCorrection 正是经 updateAuthority() 叠加到 targetBalanceAngle（串级结构已恢复），
+-//   被删除的是更早的 speedDirect（直接叠 STEP Hz）通道，看代码为准。）
+-// 很小的速度误差不积分，避免零附近反复积累
+-// SPEED_ERROR_DEADBAND（J）：速度 P / 积分门控死区 ｜ 单位 count/50ms ｜ 默认 0.5（≈0.93mm/s）｜
+-//   只有 |speedError|>J 且外环权限>=0.2 才继续累积积分 ｜ 写：panel J/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
+-float SPEED_ERROR_DEADBAND = 0.5f;  // J：原 2.0 的四分之一，同时作用于速度 P 与积分门控。
+-// 目标速度变化限幅。
+-// 当前targetForwardSpeed通常为0，这个参数主要为后续遥控前进保留。
+-// 2026-11-19：8 太小——车被锁在"几 mm/s"的静摩擦主导区间，任何环都稳不住。
+-// 放到 30，允许进入正常巡航速度（SP 命令仍受此钳制）。
+-// 2026-11-20: runtime variable + `MS <v>` command (RAM-only), no reflash for range tuning.
+-// MAX_TARGET_FORWARD_SPEED（MS 命令，RAM-only）：目标速度上限 ｜ 单位 count/50ms ｜ 默认 30（≈55.5mm/s）｜
+-//   历史：8 太小，车被锁在静摩擦主导的几 mm/s 区间；放到 30 才允许进入正常巡航。
+-//   写：panel MS 命令（0.5~60 夹紧）、SP 钳位 ｜ 读：outerLoop 安全限幅 ｜ 100Hz。
+-//   （注：旧注释“当前 targetForwardSpeed 通常为 0，主要为后续遥控前进保留”已过时：SP/MS 已启用。）
++// K: 1/s, X: 1/s, Y: mm/s, M: mm. Obsolete 22-slot fields remain zero for storage/wire compatibility.
++int speedLoopDirection = -1;
++float speedKp = 6.0f;
++float speedKi = 0;
++float speedKd = 0;
++float MAX_SPEED_ANGLE = 0;
++float SPEED_INTEGRAL_LIMIT = 0;
++float SPEED_ERROR_DEADBAND = 0;
+ float MAX_TARGET_FORWARD_SPEED = 30.0f;
+-// ============================================================
+-// 大角度直立优先
+-//
+-// 小角度：速度环 + 位置环全部参与
+-// 中等角度：外环平滑减弱
+-// 大角度：外环完全退出，只保留直立PD救车
+-// ============================================================
+-// OUTER_FULL_ANGLE_DEG（F）：外环全权限角 ｜ 单位 deg（相对机械平衡角 O）｜ 默认 5.0 ｜
+-//   |pitch-O|<=F 时 outerLoopAuthority=1 ｜ 写：panel F/LOAD/DEF ｜ 读：updateAuthority 400Hz。
+-float OUTER_FULL_ANGLE_DEG = 5.0f;  // |pitch-平衡点| <= 此角：外环全权限
+-// OUTER_DISABLE_ANGLE_DEG（G）：外环退出角 ｜ 单位 deg（相对 O）｜ 默认 10.0 ｜
+-//   |pitch-O|>=G 时 authority=0，只留直立 PD 救车 ｜ 写：panel G/LOAD/DEF ｜ 读：updateAuthority 400Hz。
+-float OUTER_DISABLE_ANGLE_DEG = 10.0f;  // >=此角：外环退出，只留直立PD
+-// 直立环衰减的历史参数（已并入外环权限，不再单独存在）。range 0~1。
+-// 用户方案：削弱直立环(如0.7)给速度环让权重，速度环直接叠加到轮速而非改目标角。
+-// 外环当前权限：0~1
+-// outerLoopAuthority：外环权限 0~1 ｜ 无量纲 ｜ 写：updateAuthority（5°~10° 线性插值）400Hz、故障清零 ｜
+-//   读：outerLoop 积分门控、遥测第8列 ｜ 400Hz 更新 / 100Hz 使用。
++float OUTER_FULL_ANGLE_DEG = 0;
++float OUTER_DISABLE_ANGLE_DEG = 0;
+ float outerLoopAuthority = 1.0f;
+-// ============================================================
+-// 目标值
+-// ============================================================
+-// targetForwardSpeed：速度环目标速度 ｜ 单位 count/50ms，向前为正（1.85mm/s per count/50ms）｜
+-//   写：outerLoop（SP/点动）、remote 位置保持/运动计划、故障清零 ｜ 读：outerLoop 算 speedError、遥测 ｜ 100Hz。
+-float targetForwardSpeed = 0.0f;
+-// speedCmd：内部目标速度（唯一速度设定入口）｜ 单位 count/50ms ｜ **正=前进**（与 vehicleSpeed/vehiclePosition 同向）｜
+-//   接口约定：面板 `SP <v>` 的 v>0=后退；SP 处理时取反写入本变量（2026-11-23 极性修正），回显/`?` 再取反显示接口值。
+-//   与 ^ 手动通路互斥：^ 活动时被清零。范围 ±MAX_TARGET_FORWARD_SPEED ｜
+-//   写：panel SP 命令（取反）、MS 收缩时回钳、故障清零、SP 链路超时清零、ST 急停清零 ｜ 读：outerLoop ｜ 100Hz。
+-float speedCmd = 0.0f;
+-// lastSpeedCmdMs：最近一次收到 SP 命令的 millis() 时刻（SP 超时看护用）｜ 单位 ms ｜ 0=上电后未收到过。
+-//   写：panel/cmd.cpp 的 SP 分支（每次 SP 刷新，含 SP 0）｜ 读：outerLoop 100Hz 超时判定 ｜
+-//   判定用无符号差 (uint32_t)(millis()-lastSpeedCmdMs)，兼容 millis() 约 49.7 天回绕。
++float targetForwardSpeed = 0;
++float speedCmd = 0;
+ uint32_t lastSpeedCmdMs = 0;
+-// spTimeoutCount：SP 链路超时累计次数（只增）｜ 写：outerLoop 超时分支 ｜ 读：`!` 诊断（不主动发 BLE）。
+ uint32_t spTimeoutCount = 0;
+-// estopCount：ST 急停累计执行次数（只增）｜ 写：panel ST 命令 ｜ 读：`!` 诊断。
+ uint32_t estopCount = 0;
+-// ============================================================
+-// 目标角阶跃测试
+-//
+-// TEST_TARGET_ANGLE_OFFSET:
+-// 当前关闭阶跃测试：TEST_TARGET_ANGLE_OFFSET = 0.0f
+-// 速度PI同样关闭。
+-// 本版只用于观察：
+-//   1. Kalman pitch
+-//   2. gyroPitchRate
+-//
+-// 用于判断落地运动时：
+-// 是真实车体仍在持续旋转，还是Kalman角度被动态加速度拉偏。
+-// ============================================================
+-// 目标角阶跃诊断已关闭，正式外环版本不再使用固定阶跃。
+-// ============================================================
+-// 速度PI控制变量
+-// ============================================================
+-// speedError：速度环误差 = targetForwardSpeed - vehicleSpeed ｜ 单位 count/50ms ｜
+-//   写：outerLoop、故障清零 ｜ 读：outerLoop 的 P/D 与积分门控、遥测第34列 ｜ 100Hz。
+-float speedError = 0.0f;
+-// speedPContribution：速度 P 项 = speedKp*speedError ｜ 单位 deg（已含 K 的量纲）｜ 写：outerLoop ｜
+-//   读：outerLoop 合成、遥测第35列 ｜ 100Hz。
+-float speedPContribution = 0.0f;
+-// speedIContribution：速度 I 项 = speedKi*speedIntegral（I 与 K 同号 ⇒ 与 P 同向）｜ 单位 deg ｜ 写：outerLoop ｜
+-//   读：outerLoop 合成、遥测第36列 ｜ 100Hz。
+-float speedIContribution = 0.0f;
+-// speedAngleUnclamped：N 限幅前的目标角修正 = speedLoopDirection*(P+I+D)+jogLeanOffset ｜ 单位 deg。
+-//   量纲：每一项都是 deg；P=speedKp[deg/(count/50ms)]*err[count/50ms]，D=speedKd[deg·s/(count/50ms)]*dot，
+-//   jogLeanOffset 是远控点动倾角（deg，不乘方向系数）。写：outerLoop ｜ 读：限幅、遥测第37列 ｜ 100Hz。
+-float speedAngleUnclamped = 0.0f;
+-// speedAngleLimited：N 限幅后的目标角，直接交给直立环；单位deg，100Hz。
+-float speedAngleLimited = 0.0f;
+-// 速度直投积分（治"往一边溜"）：对准 speedError 累积、直接叠到 STEP Hz，不进平衡角。
+-// 只加直投积分不碰速度PI目标角路，前进/转弯(targetForwardSpeed/turnKp)语义保留。
+-// speedIntegral：速度 I 的积分累积（经典串级，会进目标角）｜ 单位 (count/50ms)·s ｜
+-//   范围 ±SPEED_INTEGRAL_LIMIT（W=50）｜ 写：outerLoop、故障/运动清零、remote 捕获位置 ｜ 读：outerLoop ｜ 100Hz。
+-//   （注：上方“速度直投积分…直接叠到 STEP Hz、不进平衡角”是已删除通道的历史说明，以当前代码为准：
+-//    本积分经 speedIContribution 进入目标角，不再直接叠 STEP。）
+-float speedIntegral = 0.0f;  // 经典速度PI积分累积（纯串级，会进目标角）
+-// speedAngleCorrection：速度环输出、实际叠加到目标倾角的修正量（N限幅后）｜ 单位 deg ｜
+-//   写：outerLoop每100Hz直接采用限幅后的目标角；clearSpeedLoopForMotionBypass清0 ｜
+-//   读：updateAuthority 合成 targetBalanceAngle、remote 运动 seed、遥测第7列 ｜ 100Hz。
+-float speedAngleCorrection = 0.0f;  // 经典速度PI输出的目标倾角修正（叠加到 targetBalanceAngle）
+-// speedErrorPrev：上一拍速度误差（微分用）｜ 单位 count/50ms ｜ 写：outerLoop、故障清零 ｜ 读：outerLoop ｜ 100Hz。
+-float speedErrorPrev = 0.0f;  // 速度误差微分阻尼：上一拍误差
+-// speedErrorDotFilt：低通后的误差变化率 ｜ 单位 (count/50ms)/s ｜ 写：outerLoop（新值*0.3 + 旧值*0.7）｜
+-//   读：outerLoop 的 D 项 ｜ 100Hz。
+-float speedErrorDotFilt = 0.0f;  // 速度误差微分阻尼：低通后的误差变化率
+-// ------------------------------------------------------------
+-// 位置快速拉回
+-//
+-// 作用：车只要离开开机位置一点点，就立即给出反向STEP修正。
+-// 这一路直接读取编码器累计位置，400Hz更新，不等待50ms速度窗口。
+-// ------------------------------------------------------------
+-// 标准串级位置外环：位置误差先生成一个受限目标速度，不直接抢占STEP输出。
+-// positionKp（X）：位置 P 外环增益 / 运动控制 v2 总开关 ｜ 单位 (count/50ms)/count ｜ 默认 0.10。
+-//   写：panel X/LOAD/DEF ｜ 读：control::outerLoop(v2 位置环)/remote 运动计划 ｜ 100Hz。
+-//   （注：上方“位置快速拉回…400Hz 直接读取编码器…立即给反向 STEP 修正”与当前实现不符：
+-//    现在位置环在 remote/position_jog.cpp，只生成受限目标速度、不直接抢占 STEP；cascade 只保存参数与诊断量。）
+-float positionKp = 0.10f;  // 当前回位基线；X=0 仍可关闭位置环。
+-// MAX_POSITION_RETURN_SPEED（Y）：位置环修正量(trim)限幅 ｜ 单位 count/50ms ｜ 默认 5.0（≈9.3mm/s）｜
+-//   写：panel Y/LOAD/DEF ｜ 读：control::outerLoop(v2 trim)/remote 运动计划 ｜ 100Hz。
+-float MAX_POSITION_RETURN_SPEED = 5.0f;  // K=0.1 时位置纠偏单独贡献最多 0.5°；合成角仍受N限幅。
+-// POSITION_DEADBAND_COUNT（M）：位置死区 ｜ 单位 平均编码器 count ｜ 默认 0.1（≈0.009mm）｜
+-//   写：panel M/LOAD/DEF ｜ 读：control::outerLoop(v2 位置环)/remote 运动计划 ｜ 100Hz。
+-float POSITION_DEADBAND_COUNT = 0.1f;  // 沿用最近CSV的M=0.1，单位count。
+-// 位置串级外环诊断量
+-// positionError：位置误差 = targetVehiclePosition - vehiclePosition ｜ 单位 count ｜
+-//   写：remote 点动/位置保持、故障清零 ｜ 读：位置 P 外环、遥测第23列 ｜ 400Hz 更新/100Hz 使用。
+-float positionError = 0.0f;
+-// positionSpeedTarget：位置环生成的目标速度 ｜ 单位 count/50ms ｜ 写：remote 位置保持/运动计划、outerLoop(点动)、
+-//   故障清零 ｜ 读：遥测第11列、remote/main ｜ 100Hz。
+-float positionSpeedTarget = 0.0f;
+-// rampTargetCount：运动控制 v2 的位置斜坡目标 ｜ 单位 平均编码器 count ｜
+-//   每 100Hz 走一步：+= speedCmd * MOTION_RAMP_DT_RATIO（SP=30 → 600 count/s ≈ 55.5mm/s）。
+-//   单位换算：1 count/50ms = 20 count/s = 1.85mm/s（10.8 count = 1mm）。
+-//   写：outerLoop（v2）、clearMotionIntegrator（故障路径锁到 vehiclePosition）｜
+-//   读：outerLoop 位置环、遥测（无）｜ 100Hz。
+-float rampTargetCount = 0.0f;
+-
+-// 遥测第 19 列：外环时刻的 vehicleSpeed 快照（原预测速度列位，值不变）
+-// telemetrySpeedSnapshot100Hz：外环时刻的 vehicleSpeed 快照（遥测第19列，列位/语义固定）｜ 单位 count/50ms ｜
+-//   写：outerLoop/故障清零 ｜ 读：遥测第19列 ｜ 100Hz。
+-float telemetrySpeedSnapshot100Hz = 0.0f;
+-
+-// 速度环整体关闭时，请求远控清零 jog 倾角（由 main 立即转发 remote::resetLean()）
+-// leanResetRequested：请求清零 jog 倾角的握手标志 ｜ bool ｜ 写：outerLoop（速度环 K/I/D 全 0 时置 true）｜
+-//   读：main.cpp 100Hz 分支（转发 remote::resetLean() 后清 false）｜ 事件型。
++float speedError = 0;
++float speedPContribution = 0;
++float speedIContribution = 0;
++float speedAngleUnclamped = 0;
++float speedAngleLimited = 0;
++float speedIntegral = 0;
++float speedAngleCorrection = 0;
++float speedErrorPrev = 0;
++float speedErrorDotFilt = 0;
++float positionKp = 1.0f;
++float MAX_POSITION_RETURN_SPEED = 50.0f;
++float POSITION_DEADBAND_COUNT = 0.1f;
++float positionError = 0;
++float positionSpeedTarget = 0;
++float rampTargetCount = 0;
++float telemetrySpeedSnapshot100Hz = 0;
+ bool leanResetRequested = false;
++float speedMeasTauS = 0;
+ 
+ namespace control {
++bool positionLoopActive() { return positionKp > 0.0001f; }
+ 
+-// speedMeasTauS：速度测量一阶低通时间常数（运行时可变）｜ 单位 s ｜ 0=禁用（直接透传）｜
+-//   初值 = core/cfg.h 默认 0.05；写：panel `Q <秒>`（钳 SPEED_MEAS_TAU_MIN_S~MAX_S）｜
+-//   读：outerLoop 每 100Hz 按 alpha=dt/(tau+dt) 现算（改 tau 立即生效）｜ 不持久化，重启回默认。
+-float speedMeasTauS = SPEED_MEAS_TAU_S;
+-
+-// ============================================================
+-// 漂移拉回外环
+-// 成熟步进平衡车串级外环：100Hz速度PI -> 小目标倾角。
+-// 编码器增量换算为既有count/50ms量纲，保持参数和遥测单位不变。
+-// ============================================================
+-// positionLoopActive：运动控制 v2 的运行时总开关（无参/无返回 true=走 v2）。
+-// 判据：positionKp(面板 X) > 0.0001。X=0 → 旧路径（见外层 outerLoop 内注释），可随时回退对比。
+-// 调用：outerLoop/mixMotors @400Hz-100Hz、remote 驻车 hold @100Hz。
+-bool positionLoopActive() {
+-  return positionKp > 0.0001f;
++void outerLoop(bool jogPositionControl, float manualSpeed) {
++  if (speedCmd!=0 && (uint32_t)(millis()-lastSpeedCmdMs)>=SP_CMD_TIMEOUT_MS) {
++    speedCmd=0;
++    clearMotionIntegrator();
++    ++spTimeoutCount;
++  }
++  const float requested = manualSpeed!=0 ? manualSpeed : speedCmd;
++  if (positionLoopActive()) {
++    if (jogPositionControl) rampTargetCount=targetVehiclePosition;
++    else if (requested!=0) {
++      rampTargetCount -= requested*MOTION_RAMP_DT_RATIO;
++      // Limit accumulated command lead while blocked, without moving a stationary parking goal.
++      rampTargetCount=clampf(rampTargetCount,vehiclePosition-POS_ERR_CLAMP,vehiclePosition+POS_ERR_CLAMP);
++      targetVehiclePosition=rampTargetCount;
++    } else rampTargetCount=targetVehiclePosition;
++    positionError=rampTargetCount-vehiclePosition;
++    float error=positionError;
++    const float tolerance=POSITION_DEADBAND_COUNT*10.8f;
++    if (error>tolerance) error-=tolerance;
++    else if (error< -tolerance) error+=tolerance;
++    else error=0;
++    const float brakingSpeed=sqrtf(2.0f*MAX_WHEEL_ACCEL_MPS2*fabsf(error)/10800.0f)*540.0f;
++    const float limit=fminf(MAX_POSITION_RETURN_SPEED*0.54f,brakingSpeed);
++    const float correction=clampf(-positionKp*error*0.05f,-limit,limit);
++    const float feedforward=jogPositionControl ? targetForwardSpeed : requested;
++    targetForwardSpeed=clampf(feedforward+correction,-MAX_TARGET_FORWARD_SPEED,MAX_TARGET_FORWARD_SPEED);
++  } else {
++    positionError=0;
++    targetForwardSpeed=clampf(requested,-MAX_TARGET_FORWARD_SPEED,MAX_TARGET_FORWARD_SPEED);
++  }
++  positionSpeedTarget=targetForwardSpeed;
++  telemetrySpeedSnapshot100Hz=vehicleSpeed;
++  vehicleSpeedFiltered=-vehicleSpeed; // diagnostic alias, no second velocity filter
++  outerLoopAuthority=1;
++  targetBalanceAngle=balanceAngleOffset;
+ }
+ 
+-// ============================================================
+-// 运动控制 v2（2026-11-20）：SP → 位置斜坡 → 位置环(X/Y/M) → 速度 PI(K/I/D) → N 限幅 → 直立 PD
+-//
+-// 为什么改成这样（详见 docs/research/STEPPER-CODE-STUDY.md）：
+-//   旧结构是"速度误差 × K 直接变倾角"，只要 K*err 打不满/被 N=0.8° 卡住，车就只会"点动"；
+-//   四个能跑的步进平衡车工程都是"速度指令 → 位置参考（斜坡/积分）→ 位置环 → 速度环"，
+-//   让位置目标是连续变化的，倾角才能持续存在。
+-//
+-// 数据流（100Hz）：
+-//   speedCmd[count/50ms]
+-//     └─ rampTargetCount -= speedCmd*0.2   (SP 命令 → 位置斜坡；SP=0 时保持停车目标；
+-//                                          仅运动时夹 vehiclePosition±POS_ERR_CLAMP 防堵转跑远)
+-//          └─ posErr = rampTargetCount - vehiclePosition，再扣死区 M
+-//               └─ trim = -sign(posErr)*min(X*|posErr|, Y, sqrt(0.1*a*|posErr|))
+-//                    └─ velCmd = clamp(speedCmd + trim, ±MS)   [前馈 = 指令速度本身]
+-//                         └─ speedError = velCmd - vehicleSpeed
+-//                              └─ P=speedKp*err, I=speedKi*∫err, D=speedKd*d(err)/dt
+-//                                   └─ speedAngleCorrection → updateAuthority → targetBalanceAngle
+-//                                        └─ 直立 PD（400Hz，不变）
+-//
+-// X=0（positionKp<=0.0001）→ 完全走旧路径：velCmd = targetForwardSpeed（SP 非 0 时= speedCmd，
+-//   SP=0 时= remote 驻车 hold/运动计划给出的值），不推进斜坡、不算 trim/POS_ERR_CLAMP、
+-//   不启用 MIN_HZ、remote 驻车 hold 恢复；用于 A/B 回退对比
+-//   （配 K=+0.10/I=0/N=0.8 即与 2026-11-20 之前的物理行为一致；旧文档里的 K=-0.10 是错误极性）。
+-//
+-// outerLoop：100Hz 外环（无返回）。调用：main.cpp loop 每 4 个 400Hz 拍一次（10ms），
+-//   仅在 remote::tick100() 返回 false（运动驱动未接管）时调用。
+-// 参数：jogPositionControl=位置点动调度中；jogAngleControl=jog 倾角/位置状态机忙；motionWasBusy=^ 运动接管；
+-//   manualPitchBusy=手动俯仰忙；jogLeanOffset=点动倾角 deg。
+-void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy,
+-               bool manualPitchBusy, float jogLeanOffset) {
+-  // ---- SP 链路超时看护（2026-11-25，ROS 接入 R2 硬前置）----
+-  // 谁写时间戳：panel/cmd.cpp 的 SP 分支（每次收到 SP 都刷新，含 SP 0 = 正常停车，不触发）。
+-  // 谁检查：本函数 100Hz（main loop 每 4 个 400Hz 拍一次）⇒ 实际触发延迟 SP_CMD_TIMEOUT_MS+0~10ms。
+-  // 触发条件：≥500ms 无新 SP **且** speedCmd != 0（只在确实要求运动时判，静止/SP=0 不会误触发）。
+-  // 动作：speedCmd=0 + clearMotionIntegrator() —— 与故障路径同一语义（清速度积分 + 位置斜坡锁到
+-  //   当前 vehiclePosition + 速度测量低通复位），**不要**在这里重复实现清零逻辑。
+-  //   只清 speedCmd 不够：v2 路径里位置环的旧斜坡/积分还会继续推车。
+-  // 不在此处发 BLE：只累计 spTimeoutCount，由 `!` 诊断读取（9600 波特带宽紧张，失联期间不刷屏）。
+-  if (speedCmd != 0.0f && (uint32_t)(millis() - lastSpeedCmdMs) >= SP_CMD_TIMEOUT_MS) {
+-    speedCmd = 0.0f;
+-    clearMotionIntegrator();   // 速度积分清零 + 位置斜坡锁到当前 vehiclePosition
+-    spTimeoutCount++;
+-  }
+-  // ---- SP 速度指令：唯一的速度设定入口 ----
+-  // 与 ^ 手动通路互斥：^ 正在动作时清掉 SP，避免两套通路同时写目标速度。
+-  if (motionWasBusy) {
+-    speedCmd = 0.0f;
+-  }
+-
+-  float velCmd = 0.0f;  // 速度环的目标速度 [count/50ms]
+-  if (positionLoopActive()) {
+-    // ================= 运动控制 v2 =================
+-    // ① 位置斜坡：只在 100Hz 外环推进一步（10ms/50ms = 0.2）。
+-    if (jogPositionControl) {
+-      // 定距参考由现有 PositionJog 轨迹推进，禁止被 SP=0 的驻车分支覆盖。
+-      rampTargetCount = targetVehiclePosition;
+-    } else if (speedCmd != 0.0f) {
+-      rampTargetCount -= speedCmd * MOTION_RAMP_DT_RATIO; // legacy position: backward positive
+-      // 运动时限制参考超前量，防堵转后放开窜车；驻车时不移动停车点。
+-      rampTargetCount = clampf(rampTargetCount,
+-                               vehiclePosition - POS_ERR_CLAMP,
+-                               vehiclePosition + POS_ERR_CLAMP);
+-      targetVehiclePosition = rampTargetCount;
+-    } else {
+-      // SP=0：使用事件级捕获的停车点；静止期间不能每拍跟随实际位置。
+-      // remote 在启用、停车、手动控制交接及故障恢复时重建目标。
+-      rampTargetCount = targetVehiclePosition;
+-      speedIntegral = 0.0f;  // 同时清速度积分（Lead：SP=0 时积分必须归零，防停车后倒溜）
+-    }
+-    positionError = rampTargetCount - vehiclePosition; // 遥测与实际位置环共用同一个目标。
+-    // ② 保留真实剩余距离，只扣位置容差M；停车点固定不动。
+-    float posErr = rampTargetCount - vehiclePosition;
+-    if (posErr > POSITION_DEADBAND_COUNT) posErr -= POSITION_DEADBAND_COUNT;
+-    else if (posErr < - POSITION_DEADBAND_COUNT) posErr += POSITION_DEADBAND_COUNT;
+-    else posErr = 0.0f;
+-    // ③ 按剩余距离提前减速；X保留近目标的比例收敛，Y保留最大回位速度。
+-    // 不再把位置误差截成60count，也不对整条倾角限速，以免速度阻尼来不及制动。
+-    const float brakingSpeed = sqrtf(0.1f * POSITION_RETURN_DECEL * fabsf(posErr));
+-    const float returnLimit = fminf(MAX_POSITION_RETURN_SPEED, brakingSpeed);
+-    float trim = clampf(-positionKp * posErr, -returnLimit, returnLimit);
+-    // ④ 速度前馈：指令速度本身直接作为目标速度（不经过 Y），位置环只补摩擦/滞后残差。
+-    //    稳态 posErr→0（前馈已给足），这就是 lgitrt(velocity_error = v - (requested+pos_correction))
+-    //    与 kamilpinas(set_pos = pos + v*0.05) 的同一结构。
+-    // ⑤ 最后安全钳：总目标速度仍受 MS(MAX_TARGET_FORWARD_SPEED) 约束。
+-    velCmd = (jogPositionControl ? targetForwardSpeed : speedCmd) + trim;
+-    velCmd = clampf(velCmd, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
+-    // 遥测第11列继续表示"位置环参与后的目标速度"；targetForwardSpeed 同步成实际目标速度。
+-    positionSpeedTarget = velCmd;
+-    targetForwardSpeed = velCmd;
+-  } else {
+-    // ================= X=0：旧路径（2026-11-20 之前的行为，用于 A/B 回退）=================
+-    // 旧行为：targetForwardSpeed 由 remote（驻车 hold / 运动计划）维护，SP 非 0 时被 SP 覆盖。
+-    if (speedCmd != 0.0f) {
+-      targetForwardSpeed = speedCmd;  // 直接进入下面的经典速度 PI
+-    }
+-    if (jogPositionControl) positionSpeedTarget = targetForwardSpeed;
+-    // --------------------------------------------------------
+-    // 5. 总目标速度安全限幅
+-    // --------------------------------------------------------
+-    if (targetForwardSpeed > MAX_TARGET_FORWARD_SPEED) {
+-      targetForwardSpeed = MAX_TARGET_FORWARD_SPEED;
+-    }
+-    if (targetForwardSpeed < - MAX_TARGET_FORWARD_SPEED) {
+-      targetForwardSpeed = - MAX_TARGET_FORWARD_SPEED;
+-    }
+-    velCmd = targetForwardSpeed;
+-  }
+-  // --------------------------------------------------------
+-  // 6. 速度误差（v2：velCmd 来自位置环；X=0：来自 targetForwardSpeed）
+-  // --------------------------------------------------------
+-  // 速度环用"测量低通后"的速度（2026-11-23 task-13 启用；此前 vehicleSpeedFiltered=vehicleSpeed 直接透传）：
+-  //   一阶 IIR：vehicleSpeedFiltered += (vehicleSpeed - vehicleSpeedFiltered) * alpha
+-  //   外环 100Hz ⇒ dt = CONTROL_DT×4 = 0.01s；alpha = dt/(tau+dt)。
+-  //   tau=0.05 → alpha=1/6，约1Hz处相位滞后17°；旧0.15约43°。
+-  //   tau<=0（面板 `Q 0` 禁用）→ alpha=1 → 直接透传，回到原始瞬时速度。
+-  //   tau 每拍现算：`Q` 命令改完下一拍立即生效（上机扫参不用重烧）。
+-  //   **vehicleSpeed 本身不动**（D 列 17 仍是 raw Kalman 速度），本滤波只服务速度环内部。
+-  const float speedFilterDt = CONTROL_DT * 4.0f;
+-  const float speedFilterAlpha = (speedMeasTauS > 0.0f)
+-                                   ? speedFilterDt / (speedMeasTauS + speedFilterDt)
+-                                   : 1.0f;
+-  // Legacy position and velocity are positive backward; speedCmd is positive forward.
+-  vehicleSpeedFiltered += (-vehicleSpeed - vehicleSpeedFiltered) * speedFilterAlpha;
+-  speedError = velCmd - vehicleSpeedFiltered;
+-  // --------------------------------------------------------
+-  // 7. 速度PI生成目标角
+-  // --------------------------------------------------------
+-  // 经典速度PI目标角通道：100Hz更新。
+-  // 微分：100Hz 下 (err-errPrev)/0.01s 等价 ×100，得到 count/50ms 每秒的变化率；随后 0.7/0.3 一阶低通。
+-  float speedErrDot = (speedError - speedErrorPrev) * 100.0f;
+-  speedErrorDotFilt = 0.7f * speedErrorDotFilt + 0.3f * speedErrDot;  // 低通滤噪声
+-  speedErrorPrev = speedError;
+-  // --------------------------------------------------------
+-  // 6b. 速度误差死区（速度估计修复 2026-11-23）
+-  // --------------------------------------------------------
+-  // |speedError| < SPEED_ERROR_DEADBAND(J=0.5 count/50ms) 视为 0：静止时不再追估计噪声，
+-  // 避免速度环把残余噪声放大成目标角来回摆。死区与积分门控用同一个 J，口径一致。
+-  // 放在 P 之前（D 项用死区前的原始误差，积分门控行为不变：|err|<J 本来也不累积）。
+-  // 位置模式中，小位置修正不能被 J 吞掉；J 仅抑制零附近速度噪声的阻尼项。
+-  // 定距和到位后的驻车使用同一规则，避免累积到几毫米才突然开始拉回。
+-  if (positionLoopActive() && fabsf(vehicleSpeedFiltered) < SPEED_ERROR_DEADBAND) {
+-    speedError = velCmd;
+-  } else if (!positionLoopActive() && fabsf(speedError) < SPEED_ERROR_DEADBAND) {
+-    speedError = 0.0f;
+-  }
+-  speedPContribution = speedKp * speedError;
+-  float speedDContribution = speedKd * speedErrorDotFilt;
+-  // 条件积分 + 抗饱和：禁止在外环无权限或输出继续撞向N限幅时累积。
+-  // v2 额外"停车保持清零"：SP=0 时每拍清积分，防止积分残留造成停车后溜车。
+-  const bool holdStill = positionLoopActive() && speedCmd == 0.0f;
+-  if (holdStill || jogAngleControl || manualPitchBusy || fabsf(speedKi) < 0.000001f) {
+-    speedIntegral = 0.0f;
+-  } else if (outerLoopAuthority >= 0.2f && fabsf(speedError) > SPEED_ERROR_DEADBAND) {
+-    float candidateIntegral = speedIntegral + speedError * 0.01f;
+-    if (candidateIntegral > SPEED_INTEGRAL_LIMIT) candidateIntegral = SPEED_INTEGRAL_LIMIT;
+-    else if (candidateIntegral < - SPEED_INTEGRAL_LIMIT) candidateIntegral = - SPEED_INTEGRAL_LIMIT;
+-    // I 与 K 同号 ⇒ 与 P 同向（见 speedKi 注释）；下方 speedIContribution 同式。
+-    float currentUnclamped = speedLoopDirection * (speedPContribution + speedKi * speedIntegral + speedDContribution);
+-    float candidateUnclamped = speedLoopDirection * (speedPContribution + speedKi * candidateIntegral + speedDContribution);
+-    if (fabsf(candidateUnclamped) <= MAX_SPEED_ANGLE || fabsf(candidateUnclamped) < fabsf(currentUnclamped)) {
+-      speedIntegral = candidateIntegral;
+-    }
+-  }
+-  speedIContribution = speedKi * speedIntegral;  // I 与 K 同号 ⇒ 与 P 同向（统一乘 dir=-1 的约定）
+-  // Manual forward/reverse uses the operator target with P/D only; no hidden I trim.
+-  // 量纲逐项：P=speedKp[deg/(count/50ms)]×err[count/50ms]→deg；I=speedKi[deg/((count/50ms)·s)]×integral→deg；
+-  //   D=speedKd[deg·s/(count/50ms)]×dot[(count/50ms)/s]→deg；dir[±1] 只翻符号；jogLeanOffset 直接加在限幅前。
+-  speedAngleUnclamped = speedLoopDirection * (speedPContribution + speedIContribution + speedDContribution) + jogLeanOffset;
+-  float desiredSpeedAngle = speedAngleUnclamped;
+-  // 遥测第 19 列：保留外环时刻的速度快照（原预测速度列位，数值不变）。
+-  telemetrySpeedSnapshot100Hz = vehicleSpeed;
+-  if (desiredSpeedAngle > MAX_SPEED_ANGLE) desiredSpeedAngle = MAX_SPEED_ANGLE;
+-  if (desiredSpeedAngle < - MAX_SPEED_ANGLE) desiredSpeedAngle = - MAX_SPEED_ANGLE;
+-  speedAngleLimited = desiredSpeedAngle;
+-  // 速度环全部关闭时立即清零历史修正，保证纯直立环测试不被残留目标角污染。
+-  if (fabsf(speedKp) < 0.000001f && fabsf(speedKi) < 0.000001f && fabsf(speedKd) < 0.000001f) {
+-    leanResetRequested = true;
+-    speedAngleCorrection = 0.0f;
+-    speedIntegral = 0.0f;
+-    speedPContribution = 0.0f;
+-    speedIContribution = 0.0f;
+-    speedAngleUnclamped = 0.0f;
+-    speedAngleLimited = 0.0f;
+-    speedErrorDotFilt = 0.0f;
+-    speedErrorPrev = speedError;
+-    telemetrySpeedSnapshot100Hz = vehicleSpeed;
+-    positionSpeedTarget = 0.0f;
+-    targetForwardSpeed = 0.0f;
+-  } else {
+-    speedAngleCorrection = desiredSpeedAngle;
+-  }
++void clearMotionIntegrator() {
++  rampTargetCount=targetVehiclePosition=vehiclePosition;
++  positionError=positionSpeedTarget=targetForwardSpeed=0;
++  speedIntegral=speedError=speedErrorPrev=speedErrorDotFilt=0;
++  speedPContribution=speedIContribution=speedAngleCorrection=speedAngleUnclamped=speedAngleLimited=0;
++  vehicleSpeedFiltered=-vehicleSpeed;
++  resetWheelController();
+ }
+-
+-// ============================================================
+-// 外环权限管理
+-//
+-// 使用相对机械平衡角，而不是相对 targetBalanceAngle。
+-// 这样速度PI改变目标角时，不会影响“大角度判定”。
+-// ============================================================
+-// updateAuthority：400Hz 外环权限 + 目标角合成（无返回）。调用：main.cpp loop 每拍。
+-// 参数：normalAuthority=手动俯仰正常权限 0~1（ManualPitchControl 平滑驻留）；leanOffset=运动倾角 deg。
+-// ① 相对机械平衡角判定：uprightError=pitch-O（不用 targetBalanceAngle，避免速度环改目标反过来影响权限判定）；
+-// ② |err|<=F(5°) → authority=1；F~G(5~10°) 线性降到 0；>=G → 0；
+-// ③ pitchOffset=normalAuthority*speedAngleCorrection+leanOffset；
+-//    targetBalanceAngle=O+authority*pitchOffset（大角度时 target 回落到 O，直立 PD 全力救车）；
+-// ④ authority<0.2 时 speedIntegral*=0.95（每 400Hz 拍；1s 后约 1e-9，防恢复后旧积分推车）。
+-// 边界：normalAuthority/leanOffset 均为有限值（由 remote 状态机保证）；authority 限在 0~1。
+-void updateAuthority(float normalAuthority, float leanOffset) {
+-  float uprightError = pitch - balanceAngleOffset;
+-  float absUprightError = fabsf(uprightError);
+-  if (absUprightError <= OUTER_FULL_ANGLE_DEG) {
+-    outerLoopAuthority = 1.0f;
+-  } else if (absUprightError < OUTER_DISABLE_ANGLE_DEG) {
+-    outerLoopAuthority = (OUTER_DISABLE_ANGLE_DEG - absUprightError) / (OUTER_DISABLE_ANGLE_DEG - OUTER_FULL_ANGLE_DEG);
+-  } else {
+-    outerLoopAuthority = 0.0f;
+-  }
+-  // 目标角必须受同一个权限控制。
+-  // 大角度时直接回到机械平衡角，让直立PD全力救车。
+-  // Normal operation uses the speed-loop angle; held motion replaces it smoothly.
+-  // The held angle is relative to O. 2026-11-05：前后运动改为速度闭环，不再写死角度。
+-  float pitchOffset = clampf(normalAuthority * speedAngleCorrection + leanOffset,
+-                             -MAX_SPEED_ANGLE, MAX_SPEED_ANGLE); // N bounds feedback + feedforward together
+-  targetBalanceAngle = balanceAngleOffset + outerLoopAuthority * pitchOffset;
+-  // 大角度时释放历史积分，避免恢复后旧积分继续把车推走
+-  if (outerLoopAuthority < 0.2f) {
+-    speedIntegral *= SPEED_INTEGRAL_DECAY_BIG_ANGLE;
+-  }
+-
+-}
+-
+-// ============================================================
+-// ^ 运动驱动接管时清零速度环历史（原 updateOuterLoop 运动分支里的 3 行清零）
+-// ============================================================
+-// clearSpeedLoopForMotionBypass：^ 运动驱动接管时清速度环历史（无参/无返回）。
+-// 清：speedError/speedIntegral/speedErrorPrev/speedErrorDotFilt/P项/I项/修正角/未限幅量/限幅量。
+-// 调用：remote::motionDriveTick（100Hz，运动入口与释放段）｜ 防止运动接管瞬间速度环残留把目标角顶跳。
+-void clearSpeedLoopForMotionBypass() {
+-  speedError = speedIntegral = speedErrorPrev = speedErrorDotFilt = 0.0f;
+-  speedPContribution = speedIContribution = 0.0f;
+-  speedAngleCorrection = speedAngleUnclamped = speedAngleLimited = 0.0f;
+-}
+-
+-// ============================================================
+-// 故障/保护路径清运动积分与位置参考（IMU 失效 / 倒地 / 掉拍）
+-// ============================================================
+-// clearMotionIntegrator：清速度积分 + 把位置斜坡目标锁到当前实际位置（无返回）。
+-// 调用：control::clearOutputDiagnostics()（三条保护路径共用）｜ main.cpp 倒地分支随后再把
+-//   vehiclePosition 归零，并同步把 rampTargetCount 置 0（见 main.cpp 倒地块注释）。
+-// 边界：必须在 positionHold/位置更新之后、下一拍 outerLoop 之前调用，否则 ramp 会用旧位置。
+-void clearMotionIntegrator() {
+-  speedIntegral = 0.0f;
+-  rampTargetCount = vehiclePosition;
+-  targetVehiclePosition = vehiclePosition; // 故障/超时重建停车点，恢复后不追旧目标。
+-  // 速度测量低通复位：故障恢复不拖旧滤波值，下一拍从当前原始速度重新收敛（task-13）。
+-  vehicleSpeedFiltered = -vehicleSpeed; // controller coordinate: forward positive
+-}
+-
+ }  // namespace control
+--- before/software/firmware/src/control/cascade.h
++++ after/software/firmware/src/control/cascade.h
+@@ -1,58 +1,10 @@
+ #pragma once
+-// ============================================================
+-// control/cascade.{h,cpp} — 串级速度环：速度 PI → speedAngleCorrection；
+-// 外环权限 → targetBalanceAngle。
+-//
+-// control 不得 include remote/：远控叠加量由 main 以参数/数据接口传入。
+-// ============================================================
+ #include <Arduino.h>
+-
+ #include "core/cfg.h"
+ #include "core/state.h"
+ #include "core/util.h"
+-
+ namespace control {
+-
+-// 运动控制 v2 总开关（2026-11-20）：positionKp(X) > 0.0001f → 位置斜坡+位置环+速度 PI；
+-// 否则回退 2026-11-20 之前的旧路径（targetForwardSpeed = speedCmd）。运行时切换，不用重烧。
+-// 读：outerLoop（分支）、mixMotors（MIN_HZ 是否生效）、remote 驻车 hold（v2 时禁用）。
+ bool positionLoopActive();
+-
+-// speedMeasTauS：速度测量一阶低通时间常数（运行时可变）｜ 单位 s ｜ 0=禁用（直接透传）｜
+-//   初值 = core/cfg.h 的 SPEED_MEAS_TAU_S(0.05)；写：panel `Q <秒>` 命令（clamp 0.02~1.0）｜
+-//   读：outerLoop 每 100Hz 按 alpha=dt/(tau+dt) 现算（改 tau 下一拍立即生效）｜ 不持久化。
+-extern float speedMeasTauS;
+-
+-// outerLoop：100Hz 串级外环（无返回）。
+-// v2（X>0.0001）：speedCmd → 位置斜坡 rampTargetCount → 位置环(trim=X*posErr, ±Y)
+-//   → 剩余距离制动包络 → velCmd = speedCmd + trim（前馈）→ clamp ±MS → 速度 PI(K/I/D) → N 限幅。
+-// 速度环输入统一用测量低通后的 vehicleSpeedFiltered（task-13，tau=speedMeasTauS），raw vehicleSpeed 只进遥测。
+-// X=0（旧路径）：velCmd = targetForwardSpeed（= speedCmd，或 remote 位置保持/运动计划给出的值）。
+-// 参数：jogPositionControl/jogAngleControl=远控点动调度标志；motionWasBusy=^ 运动接管标志（真则清 SP）；
+-//   manualPitchBusy=手动俯仰忙；jogLeanOffset=jog 倾角 deg。
+-// SP 链路超时看护（2026-11-25，R2 硬前置）：本函数开头 100Hz 检查
+-//   (millis()-lastSpeedCmdMs)>=SP_CMD_TIMEOUT_MS 且 speedCmd!=0 → speedCmd=0 + clearMotionIntegrator()
+-//   （时间戳由 panel SP 命令刷新；只累计 spTimeoutCount，不主动发 BLE）。
+-// 调用：main.cpp 每 4 个 400Hz 拍一次（100Hz），在 remote::tick100() 之后。
+-// 输出：positionSpeedTarget/targetForwardSpeed/速度误差/各项贡献/N 限幅量/speedAngleCorrection。
+-void outerLoop(bool jogPositionControl, bool jogAngleControl, bool motionWasBusy,
+-               bool manualPitchBusy, float jogLeanOffset);
+-
+-// 400Hz 外环权限 + 目标角（原 updateOuterLoopAuthority）。
+-// normalAuthority / leanOffset 来自 remote::normalAuthority() / remote::leanOffset()。
+-// updateAuthority：400Hz 外环权限与目标角合成。参数 normalAuthority=手动俯仰正常权限 0~1、leanOffset=远控倾角 deg。
+-//   无返回 ｜ 调用：main.cpp loop 每拍 400Hz ｜ 输出 outerLoopAuthority 与 targetBalanceAngle。
+-//   边界：|pitch-O|>=OUTER_DISABLE_ANGLE_DEG 时权限 0、目标角回到 O；权限<0.2 时积分按 0.95/拍释放。
+-void updateAuthority(float normalAuthority, float leanOffset);
+-
+-// ^ 运动驱动接管时清零速度环历史（原 updateOuterLoop 运动分支里的 3 行清零）。
+-// clearSpeedLoopForMotionBypass：^ 运动驱动接管时清零速度环历史（无参/无返回）｜
+-//   调用：remote::motionDriveTick（100Hz 入口）｜ 清误差/积分/各贡献/修正角，避免接管瞬间跳变。
+-void clearSpeedLoopForMotionBypass();
+-
+-// 故障/保护路径（IMU 失效 / 倒地 / 掉拍）清运动积分与位置参考（无参/无返回）。
+-// clearMotionIntegrator：速度积分清零 + 位置斜坡目标锁到当前实际位置 vehiclePosition。
+-//   调用：control::clearOutputDiagnostics()（三条保护路径共用）｜ 事件触发。
++void outerLoop(bool jogPositionControl, float manualSpeed=0);
+ void clearMotionIntegrator();
+-
+-}  // namespace control
++}
+--- before/software/firmware/src/control/step_pid.h
++++ after/software/firmware/src/control/step_pid.h
+@@ -0,0 +1,40 @@
++#pragma once
++#include <cmath>
++
++// Adapted control flow from lgitrt/BalancingRobot controller.c, commit
++// dfa31fb4a9c52059f02f9de77e2aeed7dfff9e0e. SI units throughout.
++// Positive position, pitch and STEP command use this vehicle's backward direction.
++namespace control {
++struct StepPid {
++  float velocity = 0;  // sole wheel-command integrator, m/s
++  float pitchTerm = 0, rateTerm = 0, velocityTerm = 0;
++  float rawAcceleration = 0, acceleration = 0;
++
++  static float bounded(float x, float limit) {
++    return std::fmax(-limit, std::fmin(x, limit));
++  }
++  void reset() { *this = StepPid{}; }
++
++  float update(float pitchErrorRad, float rateRadS, float measuredMps,
++               float requestedMps, float kp, float kd, float kv,
++               float maxAcceleration, float maxVelocity, float dt) {
++    if (!std::isfinite(pitchErrorRad) || !std::isfinite(rateRadS) ||
++        !std::isfinite(measuredMps) || !std::isfinite(requestedMps) ||
++        !std::isfinite(kp) || !std::isfinite(kd) || !std::isfinite(kv) ||
++        !std::isfinite(maxAcceleration) || !std::isfinite(maxVelocity) ||
++        !std::isfinite(dt) || dt <= 0 || maxAcceleration <= 0 || maxVelocity <= 0) {
++      reset();
++      return 0;
++    }
++    pitchTerm = kp * pitchErrorRad;
++    rateTerm = kd * rateRadS;
++    // Positive velocity feedback matches the chosen inverted-pendulum coordinates:
++    // braking first moves the wheels under the centre of mass.
++    velocityTerm = kv * (measuredMps - requestedMps);
++    rawAcceleration = pitchTerm + rateTerm + velocityTerm;
++    acceleration = bounded(rawAcceleration, maxAcceleration);
++    velocity = bounded(velocity + acceleration * dt, maxVelocity);
++    return velocity;
++  }
++};
++}  // namespace control
+--- before/software/firmware/src/core/cfg.h
++++ after/software/firmware/src/core/cfg.h
+@@ -229,7 +229,7 @@
+ // 回位参考的规划减速度，单位 (count/50ms)/s；10约等于18.5mm/s²。
+ // v[count/50ms]² <= 0.1*a*distance[count]，由v²=2ad及50ms单位换算得到。
+ // 这是待实车验证的规划值，不是驱动器的物理保证；不限制速度反馈的制动倾角。
+-const float POSITION_RETURN_DECEL = 10.0f;
++
+ // 输出最小 STEP 频率 ｜ 单位 Hz ｜ 默认 0 = 等效禁用（Phase A 回保守基线；待测速问题定位后实测恢复，
+ //   从 30Hz 起逐级加）。静摩擦补偿（仿 kairobyte MIN_SPEED）：电机命令非零就至少给 ±MIN_HZ，
+ //   让低速指令变成连续爬行而不是"抖一下就停"。
+--- before/software/firmware/src/core/state.h
++++ after/software/firmware/src/core/state.h
+@@ -49,11 +49,9 @@
+ //   4.24 会漂 +28.5mm/s）｜ 写：panel O/LOAD/DEF、flash 读回 ｜ 读：updateAuthority（相对角基准）、
+ //   main 倒地判据、remote 位置/点动角度保护、遥测 ｜ 400Hz 级。
+ extern float balanceAngleOffset;
+-// balanceKp：直立环 P 增益（面板 P）｜ 单位 Hz/deg（再经 R 缩放成 Hz/100Hz 增量）｜ 默认 1000 ｜
+-//   写：panel P/LOAD/DEF ｜ 读：updateBalance ｜ 400Hz。
++// P: wheel acceleration per pitch error, m/s²/rad.
+ extern float balanceKp;
+-// balanceKd：直立环 D 增益（面板 D）｜ 单位 Hz/(deg/s) ｜ 默认 100 ｜ 写：panel D/LOAD/DEF ｜
+-//   读：updateBalance ｜ 400Hz。
++// D: wheel acceleration per pitch rate, m/s²/(rad/s).
+ extern float balanceKd;
+ // BALANCE_OUTPUT_LIMIT_HZ：直立输出绝对限幅（面板 L）｜ 单位 Hz ｜ 默认 1750（≈109mm/s 极速；
+ //   ±2000/4000 站不住、30000 大角度瞬间失步）｜ 写：panel L/LOAD/DEF ｜ 读：updateBalance 积分后钳位、
+@@ -87,9 +85,7 @@
+ //   **2026-11-23：不要改它来翻速度环方向**（与 lean/点动映射共用）；dir=-1 下 speedKp 必须为正才是负反馈。
+ //   写：无（常量）｜ 读：outerLoop、remote 点动方向 ｜ 100Hz。
+ extern int speedLoopDirection;
+-// speedKp：速度环 P 增益（面板 K / SV 命令）｜ 单位 deg/(count/50ms) ｜ 默认 **+0.10**（**K 必须为正**才是
+-//   负反馈；2026-11-23 静置实测 +0.10 最优：摆 7.2~8.0mm/漂移 +0.01mm/s；K=-0.10 是正反馈，摆 139mm/Δ 46.7°）｜
+-//   写：panel K/SV/LOAD/DEF ｜ 读：outerLoop ｜ 100Hz。
++// K: velocity-feedback gain, 1/s; no velocity-to-angle controller.
+ extern float speedKp;
+ // speedKi：速度环 I 增益（面板 I）｜ 单位 deg/((count/50ms)·s) ｜ 默认 0（暂关）｜
+ //   **I 必须与 K 同号 = 正**（当前 K=+0.10）：P/I/D 相加后统一乘 speedLoopDirection(-1)，反号会让积分与 P 反向；
+@@ -106,17 +102,11 @@
+ // SPEED_INTEGRAL_LIMIT：速度积分累积上限（面板 W）｜ 单位 (count/50ms)·s（误差×秒）｜ 默认 50 ｜
+ //   写：panel W/LOAD/DEF ｜ 读：outerLoop 抗饱和候选积分钳位 ｜ 100Hz。
+ extern float SPEED_INTEGRAL_LIMIT;
+-// positionKp：位置 P 外环增益（面板 X）＝运动控制 v2 的总开关 ｜ 单位 (count/50ms)/count ｜
+-//   默认 0（Phase A：v2 默认关，X 0.02 打开做对比）｜ X>0.0001 走 v2（位置斜坡+位置环），X=0 旧行为｜
+-//   写：panel X/LOAD/DEF ｜ 读：control::outerLoop（v2 位置环）、remote 运动计划 ｜ 100Hz。
++// X: position-to-velocity gain, 1/s; zero disables position correction.
+ extern float positionKp;
+-// MAX_POSITION_RETURN_SPEED：位置环输出（目标速度）限幅（面板 Y）｜ 单位 count/50ms ｜
+-//   默认 2.0（≈3.7mm/s；旧 0.30≈0.56mm/s 太小）｜ 写：panel Y/LOAD/DEF ｜
+-//   读：control::outerLoop（v2 位置环）、remote 运动计划 ｜ 100Hz。
++// Y: maximum position correction, mm/s.
+ extern float MAX_POSITION_RETURN_SPEED;
+-// POSITION_DEADBAND_COUNT：位置死区（面板 M）｜ 单位 平均编码器 count ｜ 默认 2（≈0.19mm；
+-//   旧 12≈1.11mm 会让 v2 位置环起步迟钝）｜ 写：panel M/LOAD/DEF ｜
+-//   读：control::outerLoop（v2 位置环，连续扣除）、remote 运动计划 ｜ 100Hz。
++// M: position tolerance in mm (historical variable name).
+ extern float POSITION_DEADBAND_COUNT;
+ // turnKp：转向环 P 增益（面板 T）｜ 单位 Hz/deg ｜ 默认 0（转向环当前关闭）｜ 写：panel T/LOAD/DEF ｜
+ //   读：remote::updateTurn ｜ 400Hz。
+@@ -149,23 +139,19 @@
+ //   速度目标 = v2 的位置环输出 velCmd（X>0）或 targetForwardSpeed（X=0 旧路径）｜
+ //   写：outerLoop、故障清零 ｜ 读：outerLoop(P/D)、遥测第34列 ｜ 100Hz。
+ extern float speedError;
+-// speedPContribution：速度 P 项 = speedKp*speedError ｜ 单位 deg ｜ 写：outerLoop ｜
+-//   读：outerLoop 合成、遥测第35列 ｜ 100Hz。
++// Velocity-feedback contribution, m/s².
+ extern float speedPContribution;
+ // speedIContribution：速度 I 项 = speedKi*speedIntegral ｜ 单位 deg ｜ 写：outerLoop ｜
+ //   读：outerLoop 合成、遥测第36列 ｜ 100Hz。
+ extern float speedIContribution;
+-// speedAngleUnclamped：N 限幅前的速度修正角 = dir*(P+I+D)+jogLeanOffset ｜ 单位 deg ｜
+-//   写：outerLoop ｜ 读：outerLoop 限幅、遥测第37列 ｜ 100Hz。
++// Retired angular-correction wire slot, always zero.
+ extern float speedAngleUnclamped;
+-// speedAngleLimited：N限幅后的目标角 ｜ 单位deg，范围±MAX_SPEED_ANGLE ｜
+-//   写：outerLoop ｜ 读：直立目标合成、遥测第38列 ｜ 100Hz。
++// Retired angular-correction wire slot, always zero.
+ extern float speedAngleLimited;
+ // speedIntegral：速度 I 积分累积 ｜ 单位 (count/50ms)·s ｜ 范围 ±SPEED_INTEGRAL_LIMIT（另有抗饱和判定）｜
+ //   写：outerLoop、故障/运动清零、remote 捕获位置 ｜ 读：outerLoop ｜ 100Hz。
+ extern float speedIntegral;
+-// speedAngleCorrection：速度环输出、实际叠加到目标倾角的修正量（N限幅后）｜ 单位deg ｜
+-//   写：outerLoop、clearSpeedLoopForMotionBypass ｜ 读：updateAuthority、remote 运动 seed、遥测第7列 ｜ 100Hz。
++// Retired angular-correction wire slot, always zero.
+ extern float speedAngleCorrection;
+ // speedErrorPrev：上一拍速度误差（微分用）｜ 单位 count/50ms ｜ 写：outerLoop、故障清零 ｜
+ //   读：outerLoop ｜ 100Hz。
+@@ -363,15 +349,13 @@
+ // Legacy D-frame column names, both zero: no Kalman bias learner or dynamic R.
+ extern float kalmanBias;
+ extern float dynamicR;
+-// targetBalanceAngle：直立环目标倾角 = O + authority*(normalAuthority*speedAngleCorrection+leanOffset) ｜
+-//   单位 deg ｜ 写：updateAuthority 400Hz、setup/故障清零 ｜ 读：updateBalance、手动 seed、遥测第3列 ｜ 400Hz。
++// Fixed mechanical balance reference O, degrees; velocity does not modify it.
+ extern float targetBalanceAngle;
+-// balanceOutput：直立 PD 原始输出（P+D）｜ 单位 Hz（等效）｜ 写：updateBalance 400Hz ｜
+-//   读：速度预测 Q、遥测第6列、diag ｜ 400Hz。
++// Pitch and pitch-rate acceleration sum, Hz/s.
+ extern float balanceOutput;
+-// balancePOutput：直立 P 项 ｜ 单位 Hz ｜ 写：updateBalance 400Hz ｜ 读：遥测第4列 ｜ 400Hz。
++// Pitch contribution to STEP acceleration, Hz/s.
+ extern float balancePOutput;
+-// balanceDOutput：直立 D 项 ｜ 单位 Hz ｜ 写：updateBalance 400Hz ｜ 读：遥测第5列 ｜ 400Hz。
++// Pitch-rate contribution to STEP acceleration, Hz/s.
+ extern float balanceDOutput;
+ // turnOutput：转向环输出（左右轮差动 Hz）｜ 单位 Hz ｜ 写：updateTurn 400Hz、故障清零 ｜
+ //   读：mixMotors、遥测第15列 ｜ 400Hz。
+@@ -383,21 +367,18 @@
+ extern float mixedBalanceOutput;
+ // limitedBalanceOutput：总限幅后输出 ｜ 单位 Hz ｜ 写：updateBalance ｜ 读：finalBalanceOutput 赋值、遥测第13列 ｜ 400Hz。
+ extern float limitedBalanceOutput;
+-// balanceAccelRawOutput：100Hz 端点未限幅频率增量 ｜ 单位 Hz/update ｜ 写：updateBalance ｜
+-//   读：限幅计算、遥测第31列 ｜ 100Hz。
++// Unclamped total wheel acceleration, m/s².
+ extern float balanceAccelRawOutput;
+-// balanceAccelLimitedOutput：S/H/软窗口限幅后的频率增量 ｜ 单位 Hz/update ｜ 写：updateBalance ｜
+-//   读：均分小步、遥测第32列 ｜ 100Hz。
++// Clamped wheel acceleration, m/s².
+ extern float balanceAccelLimitedOutput;
+-// balanceAccelEffectiveLimit：本拍实际增量限幅 ｜ 单位 Hz/update ｜ 写：updateBalance ｜ 读：限幅、遥测第39列 ｜ 100Hz。
++// Active physical acceleration limit, m/s².
+ extern float balanceAccelEffectiveLimit;
+ // highSpeedAccelProtectionActive：高速加速保护本次是否生效 ｜ bool ｜ 写：updateBalance ｜
+ //   读：当前无读者（诊断保留）｜ 100Hz。
+ extern bool highSpeedAccelProtectionActive;
+ // balanceAccelSubstepOutput：端点增量均分到 4 个 400Hz 小步的值 ｜ 单位 Hz/2.5ms ｜ 写/读：updateBalance ｜ 400Hz。
+ extern float balanceAccelSubstepOutput;
+-// integratedMotorSpeedCommand：增量积分得到的 STEP 目标频率 ｜ 单位 Hz ｜ 范围 ±BALANCE_OUTPUT_LIMIT_HZ ｜
+-//   写：updateBalance 400Hz ｜ 读：加速保护判据、遥测第33列 ｜ 400Hz。
++// Read-only mirror of the sole PID wheel-speed integrator, STEP Hz.
+ extern float integratedMotorSpeedCommand;
+ // balanceAccelDivider：400Hz→100Hz 分频计数 ｜ 0~3 ｜ 写/读：updateBalance ｜ 400Hz。
+ extern uint8_t balanceAccelDivider;
+@@ -421,3 +402,6 @@
+ extern uint32_t fastTelemetryDivider;
+ // btRxBytes：蓝牙累计接收字节数 ｜ 单位 字节（uint32 回绕）｜ 写：panel::poll ｜ 读：遥测 G 帧第8列 ｜ 每圈轮询。
+ extern uint32_t btRxBytes;
++
++// Active PID acceleration limit (S), m/s².
++extern float MAX_WHEEL_ACCEL_MPS2;
+--- before/software/firmware/src/main.cpp
++++ after/software/firmware/src/main.cpp
+@@ -459,80 +459,25 @@
+   // （注：旧注释"20Hz位置外环"与当前实现不符，以代码为准：外环已是 100Hz（÷4）。）
+   remote::tick(CONTROL_DT);
+   remote::positionHold();
+-  // 速度PI外环100Hz（成熟步进平衡车串级结构）
+-  //
+-  // 400Hz控制循环，每4次执行一次 = 10ms。
+-  // --------------------------------------------------------
+-  // ⑨ 外环 ÷4 → 100Hz（每 4 个 400Hz 拍执行一次 = 10ms）：
+-  //   先 tick100()：编码器速度估计 + Kalman 绝对速度修正；
+-  //   再 remote::tick100()：点动/运动驱动/位置 P 外环的调度器；
+-  //   若运动驱动接管本拍（^ 前后运动），本拍跳过 control::outerLoop()，
+-  //   —— 由运动环直接给倾角，避免速度 PI 与运动环抢同一个目标角。
+   outerLoopDivider++;
+   if (outerLoopDivider >= 4) {
+     outerLoopDivider = 0;
+     control::tick100();      // 编码器速度估计 + Kalman 修正
+-    bool jogPos = false;
+-    bool jogAngle = false;
+-    // 远控 100Hz 调度顺序：点动 → 运动驱动(接管则本拍返回) → 位置 P 外环 → jog 倾角 → 速度参考限速。
+-    // 返回 true 表示运动驱动接管：此时速度 PI 必须跳过（防两套目标角打架）。
+-    if (!remote::tick100(jogPos, jogAngle)) {      // 远控运动驱动优先时接管本拍
+-      control::outerLoop(jogPos, jogAngle, remote::motionWasBusy(),
+-                          remote::manualPitchBusy(), remote::jogLeanOffset());
+-    }
+-    // 速度环被整体关闭（如 K=0）时控制侧会置位 leanResetRequested：
+-    // loop 在这里立即转发 remote::resetLean()，把 jog 倾角清掉，避免残留倾角继续推车。
+-    if (leanResetRequested) {                      // 速度环整体关闭 → 立刻清 jog 倾角
+-      remote::resetLean();
+-      leanResetRequested = false;
+-    }
++    bool jogPos=false;
++    remote::tick100(jogPos);
++    control::outerLoop(jogPos,remote::manualSpeed());
+ #if JETSON_UART && JETSON_FRAME_MODE == 1
+-    // 二进制遥测帧：只在 100Hz 外环里分频（÷4 = 25Hz 默认），不放在 400Hz 直通分支，
+-    // 避免高频帧与组包占用控制拍。sendFrame() 只写环形缓冲，绝不阻塞。
+-    // 文本模式（FRAME_MODE=0）不走这里：D/G 行已在 BLE 出口逐字节镜像。
+     if (++jetsonFrameDivider >= jetson_link::FRAME_DIVIDER_100HZ) {
+       jetsonFrameDivider = 0;
+       jetson_link::sendFrame();
+     }
+ #endif
+   }
+-  // --------------------------------------------------------
+-  // 外环权限管理400Hz
+-  // 大角度时速度/位置环平滑退出，直立PD优先
+-  // --------------------------------------------------------
+-  // ⑩ 外环权限（400Hz）：按倾角大小把速度/位置环的发言权在 0..1 间平滑压回，
+-  // 输入 normalAuthority()=手动俯仰释放斜坡、leanOffset()=运动/jog 倾角；
+-  // 大角度时外环先退出，保证直立 PD 独占目标角（"直立优先"）。
+-  // 必须在跑完 100Hz 外环之后：要用本拍最新算出的 leanOffset/normalAuthority。
+-  control::updateAuthority(remote::normalAuthority(), remote::leanOffset());
+-  // --------------------------------------------------------
+-  // 位置已在外环计算前更新
+-  // --------------------------------------------------------
+-  // remote::positionHold() 已在本周期前面执行
+-  // --------------------------------------------------------
+-  // 直立环400Hz
+-  // --------------------------------------------------------
+-  // ⑪ 直立环（400Hz）：PD 消费 updateAuthority() 刚定好的 targetBalanceAngle，
+-  // 输出 finalBalanceOutput（STEP Hz）；死区/限幅/换向软斜坡/加速度整形细节在 control/balance.cpp。
++  targetBalanceAngle=balanceAngleOffset;
+   control::updateBalance();
+-  // --------------------------------------------------------
+-  // 转向环400Hz
+-  // --------------------------------------------------------
+-  // ⑫ 转向环（400Hz）：legacy PD + 转向状态机 → turnOutput（差模 STEP Hz）。
+-  // 必须放在直立环之后：转向状态机要先看 finalBalanceOutput 给共模平衡留了多少余量，
+-  // 再决定转向差模上限（"先保护共模平衡输出，绝不单独钳每只轮子"）。
+   remote::updateTurn();
+-  // --------------------------------------------------------
+-  // 电机合成
+-  // --------------------------------------------------------
+-  // ⑬ 电机合成：m1 = finalBalanceOutput + turnOutput，m2 = finalBalanceOutput − turnOutput。
+-  // 最后一步才落成两轮 STEP 频率：前面的量都只是"目标"，mixMotors 内含零保持与换向处理。
+   control::mixMotors(remote::turnOffset());
+-  // ---- 250ms 遥测窗口极值累积（必须在所有控制量算完后）----
+-  // ⑭ 收尾：250ms 遥测窗口极值（必须在所有控制量算完后）+ 非阻塞发送 + 单拍耗时统计。
+-  // controlMaxWorkUs 是实时性红线：接近 2500us 就跑不动 400Hz 了。
+   panel::diagAccumulate();
+-  // 非阻塞遥测 flush（每控制周期按预算发送缓冲内容）
+   panel::flushTelemetryTx();
+   uint32_t workUs = micros() - controlWorkStartUs;
+   if (workUs > controlMaxWorkUs) controlMaxWorkUs = workUs;
+--- before/software/firmware/src/panel/cmd.cpp
++++ after/software/firmware/src/panel/cmd.cpp
+@@ -1,164 +1,36 @@
++// PID_STEP commands: SP(+backward), MS(count/50ms), SV(K in 1/s), 11 active parameters.
+ #include "panel/cmd.h"
+ #include "panel/jetson_link.h"
+-
+-// ============================================================
+-// panel/cmd.cpp —— 命令接收、解析、执行与回显（纯上位机交互，不参与控制运算）
+-//
+-// 本文件改动的都是控制模块的全局参数（定义在 control/、remote/，声明在 core/state.h），
+-// 改完是否落 flash 由 params.cpp 的 SAVE 决定；本文件自己不做任何持久化。
+-// 单位约定见 cmd.h 文件头（10.8 count = 1mm；1 count/50ms = 1.852 mm/s）。
+-// 回显一律整行入队（QueuedBtReply 析构时 txPushLine），不阻塞 400Hz 控制环。
+-// ============================================================
+ namespace panel {
+-
+-// ---- 命令接收行缓冲（RAM-only，上电清零）----
+-// btCmdBuf[48]：单行最大 47 个可见字符 + 结尾 '\0'；
+-// btCmdLen：当前长度，B；btCmdOverflow：本行超长标志（true 时整行丢弃）。
+-// 这些是 static，生命周期=整个固件运行期，不参与 SAVE。
+ static char btCmdBuf[48];
+ static uint8_t btCmdLen = 0;
+ static bool btCmdOverflow = false;
+-
+-// ============================================================
+-// handleTunableCommand() —— 两字母运行时通路（必须在单字母解析之前拦）
+-//
+-// 支持的 4 条（大小写不敏感，两字母后必须是空格/TAB 或行尾）：
+-//   SP <v>  目标速度，单位 count/50ms，钳 ±MAX_TARGET_FORWARD_SPEED(MS)。
+-//           **接口约定：SP>0 = 后退，SP<0 = 前进**（2026-11-19 用 12/12 腿验证过方向）。
+-//           2026-11-23 极性修正：内部 speedCmd 统一"正=前进"，故写入时取反（`speedCmd = -value`），
+-//           回显/`?` 再取反显示接口值 —— 对用户来说方向语义与以前完全一致。
+-//           只改 RAM；^ 手动通路活动时 main 会把 speedCmd 清零（两通路互斥）。
+-//   MS <v>  MAX_TARGET_FORWARD_SPEED，速度指令总上限，单位 count/50ms，
+-//           默认 30，钳 [0.5, 60]；改小后立即把已有 speedCmd 拉回范围内。RAM-only。
+-//   SV <v>  speedKp（= 22 项里的 K），单位 deg per (count/50ms)，
+-//           默认 +0.10（**K 必须为正**才是负反馈；负值=正反馈，2026-11-23 实测 K=-0.10 摆 139mm 触发保护），
+-//           钳 ±0.5；改的是参数本体，SAVE 时会被一起存。
+-//   EG <v>  motionLean.errorGain（^ 手动通路的速度误差→倾角增益），
+-//           单位 deg per (count/50ms)，默认 0.05，钳 [0, 0.15]。RAM-only。
+-//
+-// 边界行为（这几条都容易被忽略）：
+-//   * 值里的空格/TAB 会被整体剔除 —— 发 "SP 1 2" 等于 "SP 12"；
+-//   * 值缓冲 16 B，超出直接截断（不会越界）；
+-//   * 用区间判断挡 NaN/Inf（不用 isfinite，主机回归没有该声明）；
+-//   * 返回 true = 已处理（无论成功还是报了 ERR）；false = 不是这 4 条，交给下层。
+-// ============================================================
+-// ------------------------------------------------------------
+-// 运行时可调的参数（2026-11-19 简化后只剩两个）：
+-//   EG <deg>   MotionLeanControl::errorGain   速度误差→倾角增益（^ 手动通路用）
+-//   SP <v>     目标速度（count/50ms，钳 ±MAX_TARGET_FORWARD_SPEED）
+-//              SP 是唯一的速度设定入口，进入经典速度 PI；与 ^ 手动通路互斥。
+-// 为什么用两字母：A~Z 已被面板参数占满，再开单字母会和 PAR 回显/面板解析打架；
+-// 两字母整词既不误命中，也不动 D 帧/CSV 契约。只改 RAM、不写 flash。
+-// ------------------------------------------------------------
+-static bool handleTunableCommand(const char * cmd, uint8_t len, QueuedBtReply & reply) {
+-  uint8_t lead = 0;
+-  while (lead < len && cmd[lead] == ' ')++lead;  // 前导空格
+-  if (len < lead + 2) return false;
+-  if (lead + 2 < len && cmd[lead + 2] != ' ' && cmd[lead + 2] != '\t') return false;
+-  const char a = (char) toupper((unsigned char) cmd[lead]);
+-  const char b = (char) toupper((unsigned char) cmd[lead + 1]);
+-  const bool isErrorGain = (a == 'E' && b == 'G');
+-  const bool isSpeedCmd = (a == 'S' && b == 'P');
+-  const bool isSpeedKp = (a == 'S' && b == 'V');  // 2026-11-19：速度环 P 增益在线可调
+-  const bool isMaxSpeed = (a == 'M' && b == 'S');  // 2026-11-20: speed range cap (RAM-only)
+-  if (!isErrorGain && !isSpeedCmd && !isSpeedKp && !isMaxSpeed) return false;
+-  uint8_t vstart = lead + 2;
+-  while (vstart < len && (cmd[vstart] == ' ' || cmd[vstart] == '\t'))++vstart;
+-  if (vstart >= len) {
+-    reply.println("ERR:SP/SV/EG/MS need a number");
+-    return true;
+-  }
+-  char vbuf[16];
+-  uint8_t vlen = 0;
+-  for (uint8_t i = vstart; i < len && vlen + 1u < sizeof (vbuf);++i) {
+-    const char c = cmd[i];
+-    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+-    vbuf[vlen++] = c;
+-  }
+-  vbuf[vlen] = '\0';
+-  char * end = nullptr;
+-  const float value = strtof(vbuf, & end);
+-  // 用区间判断挡 NaN/Inf，而不是 isfinite()：后者在主机回归里没有非限定声明
+-  if (end == vbuf || * end != '\0' || !(value > - 1.0e6f && value < 1.0e6f)) {
+-    reply.println("ERR:SP/SV/EG/MS need a number");
+-    return true;
+-  }
+-  // ---- SP：目标速度（接口：+ = 后退）----
+-  // 与 ^ 手动通路互斥（main 侧在 ^ 动作时清 speedCmd）；钳位见 MS。
+-  // **2026-11-23 极性修正（唯一取反点）**：内部 speedCmd 与 vehicleSpeed/vehiclePosition 统一"向前=正"，
+-  //   所以这里把接口值取反写入。保持接口约定 SP>0=后退 不变；speedLoopDirection 保持 -1 不动。
+-  // 注意饱和：速度环角修正 = K×speedError 再被 N=0.8° 限幅，|K|=0.10 时
+-  //   |speedError| > N/|K| = 8 count/50ms 立刻打满 0.8°，SP≥12 从静止起步即饱和（SP=8 是临界点）。
+-  if (isSpeedCmd) {
+-    const float nextSpeedCmd = clampf(- value, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
+-    if (positionJog.active) remote::stopPositionJog(PositionJog::STOP); // SP 显式接管/停止定距。
+-    // 只在起步/停车边沿捕获一次；重复 SP 0 心跳不能不断移动停车点。
+-    if (control::positionLoopActive() && ((speedCmd == 0.0f) != (nextSpeedCmd == 0.0f))) {
+-      remote::captureCurrentPositionTarget();
+-    }
+-    speedCmd = nextSpeedCmd;
+-    // 链路超时看护的时间戳：每收到一条 SP（含 SP 0）都刷新，control::outerLoop 100Hz 据此判 500ms 失联。
+-    // SP 0 也刷新是有意的：它本身就是"停车"指令，刷新后 speedCmd==0，超时分支不会触发。
+-    lastSpeedCmdMs = millis();
+-    reply.print("SP ok ");
+-    reply.println(- speedCmd, 3);  // 回显接口语义值（SP>0=后退）
+-    return true;
+-  }
+-  // ---- MS：速度指令总上限 MAX_TARGET_FORWARD_SPEED（count/50ms，RAM-only）----
+-  // 默认 30（= 55.6 mm/s）。历史上编译期是 8，车被锁在静摩擦主导区间；
+-  // 2026-11-20 改成运行时变量，可用 MS 在线扫行程范围而不用重烧。
+-  // 下限 0.5 = 实质"停车档"，上限 60 已远超步进电机可用区间。
+-  if (isMaxSpeed) {
+-    // range cap: below 0.5 means standstill, above 60 is far beyond the steppers
+-    MAX_TARGET_FORWARD_SPEED = clampf(value, 0.5f, 60.0f);
+-    // shrinking the range may leave speedCmd out of bounds: pull it back at once
+-    speedCmd = clampf(speedCmd, - MAX_TARGET_FORWARD_SPEED, MAX_TARGET_FORWARD_SPEED);
+-    reply.print("MS ok ");
+-    reply.print(MAX_TARGET_FORWARD_SPEED, 3);
+-    reply.print(" SP=");
+-    reply.println(- speedCmd, 3);  // 回显接口语义值（SP>0=后退）
+-    return true;
+-  }
+-  // ---- SV：速度环 P 增益（就是 22 项里的 K，值相同、命令不同）----
+-  // 单位 deg per (count/50ms)；±0.5 的钳位只防止手滑输错数量级。
+-  // **2026-11-23 极性修正：K 必须为正**（+0.10 实测最优）；负值 = 正反馈（K=-0.10 实测摆 139mm/触发保护）。
+-  // 幅值：|K|=0.02 太小（SP=8 只给 0.16°，低于破粘门槛 0.5~0.7°）；|K|=0.10 在 SP±8 给 ±43mm 对称位移。
+-  // 注：本命令不经过 markDirtyIfParam()，改 SV 后 PAR 里的 SAVED 仍是旧值。
+-  if (isSpeedKp) {
+-    // 幅值与极性都要试：允许 ±，限 ±0.5（SP=8 时 0.12 约合 1.0° 倾角）；负值仅供实验，会正反馈。
+-    speedKp = clampf(value, - 0.5f, 0.5f);
+-    reply.print("SV ok ");
+-    reply.println(speedKp, 4);
+-    return true;
+-  }
+-  // ---- EG：^ 手动通路的 MotionLeanControl 误差增益（RAM-only）----
+-  // 单位 deg per (count/50ms)，默认 speedErrorGain=0.05，钳 [0, 0.15]。
+-  // 注意它不是速度环的 K：^ 通路自带前馈 0.06 + 误差项 errorGain，
+-  // 倾角另受 MotionLeanControl::limit=0.90° 限幅。改大等于把 0.9° 上限一步打满。
+-  {
+-    // 误差增益开太大等于把 0.9° 上限一步打满，只允许 0~0.15
+-    motionLean.errorGain = clampf(value, 0.0f, 0.15f);
+-  }
+-  reply.print(" EG ");
+-  reply.print(motionLean.errorGain, 3);
+-  reply.println();
++static bool handleTunableCommand(const char *cmd, uint8_t, QueuedBtReply &reply) {
++  while(*cmd==' '||*cmd=='\t')++cmd;
++  const bool sp=toupper(cmd[0])=='S'&&toupper(cmd[1])=='P';
++  const bool sv=toupper(cmd[0])=='S'&&toupper(cmd[1])=='V';
++  const bool ms=toupper(cmd[0])=='M'&&toupper(cmd[1])=='S';
++  const bool eg=toupper(cmd[0])=='E'&&toupper(cmd[1])=='G';
++  if((!sp&&!sv&&!ms&&!eg)||(cmd[2]!=' '&&cmd[2]!='\t'&&cmd[2]!='\0'))return false;
++  if(eg){reply.println("ERR:EG retired; PID uses K");return true;}
++  char *end=nullptr;const float value=strtof(cmd+2,&end);
++  if(end==cmd+2||!isfinite(value)){reply.println("ERR:SP/SV/MS need a number");return true;}
++  while(*end==' '||*end=='\t'||*end=='\r'||*end=='\n')++end;
++  if(*end){reply.println("ERR:invalid value");return true;}
++  if(sp){
++    const float next=clampf(-value,-MAX_TARGET_FORWARD_SPEED,MAX_TARGET_FORWARD_SPEED);
++    if(positionJog.active)remote::stopPositionJog(PositionJog::STOP);
++    if(control::positionLoopActive()&&((speedCmd==0)!=(next==0)))remote::captureCurrentPositionTarget();
++    speedCmd=next;lastSpeedCmdMs=millis();reply.print("SP ok ");reply.println(-speedCmd,3);
++  }else if(ms){
++    MAX_TARGET_FORWARD_SPEED=clampf(value,.5f,60);
++    speedCmd=clampf(speedCmd,-MAX_TARGET_FORWARD_SPEED,MAX_TARGET_FORWARD_SPEED);
++    reply.print("MS ok ");reply.println(MAX_TARGET_FORWARD_SPEED,3);
++  }else{
++    speedKp=clampf(value,0,50);markDirtyIfParam('K');reply.print("SV ok ");reply.println(speedKp,3);
++  }
+   return true;
+ }
+-
+-// ============================================================
+-// handleEstopCommand() —— 急停命令 `ST`（无参数、整词，必须在单字母解析之前拦）
+-//
+-// 语义（ROS 接入规格 §6.2 的 ST；比 `SP 0` 更彻底，但不是"切断动力"）：
+-//   ① speedCmd = 0 —— 立即撤销 SP 速度指令，下一拍速度环目标即 0（含 v2 位置前馈）；
+-//   ② control::clearMotionIntegrator() —— 清速度积分 + 位置斜坡参考锁到当前 vehiclePosition
+-//      + 速度测量低通复位（与故障路径**同一个函数**，本文件不重复定义清零逻辑）；
+-//   ③ control::stopBothMotors() —— 两路 STEP 立即停；下一拍直立 PD 会重新接管以保持平衡，
+-//      所以车会"原地站住"而不是断电倒下（DRV8825/TMC 停 STEP 时仍保持电流）。
+-//   ④ estopCount++ + 回显 "ST ok"（只累计计数，不主动刷 BLE；`!` 诊断可读）。
+-// 与 SP 的关系：ST 是命令级瞬时急停，**不闩锁**；收到新的 SP 后按新速度正常行驶。
+-// 边界：允许前导空格/TAB，大小写不敏感；带参数（"ST 1"）回 ERR:ST takes no argument；
+-//       不是以 S T 开头的整词返回 false，交回后面通路（不会抢 SP/SV/SAVE 等）。
+-// ============================================================
+ static bool handleEstopCommand(const char * cmd, uint8_t len, QueuedBtReply & reply) {
+   uint8_t lead = 0;
+   while (lead < len && (cmd[lead] == ' ' || cmd[lead] == '\t'))++lead;
+@@ -166,7 +38,6 @@
+   const char a = (char) toupper((unsigned char) cmd[lead]);
+   const char b = (char) toupper((unsigned char) cmd[lead + 1]);
+   if (a != 'S' || b != 'T') return false;
+-  // 第三字符起必须全是空白（行尾）：防止把 "STOP"/"STX" 误当急停。
+   uint8_t i = lead + 2;
+   while (i < len && (cmd[i] == ' ' || cmd[i] == '\t' || cmd[i] == '\r' || cmd[i] == '\n'))++i;
+   if (i != len) {
+@@ -180,12 +51,6 @@
+   reply.println("ST ok");
+   return true;
+ }
+-
+-// poll() —— 字节流拼行。
+-// 参数: 无。返回: void。调用者: main.cpp loop() 每圈（≥400Hz）。
+-// 边界: 每次最多消费 32 B（readBudget）；'\n' 或 '\r' 都算行结束；
+-//       超长行（≥47 字符）置 btCmdOverflow 并整行丢弃，换行后复位；
+-//       空行（连续换行）会走 handleLine(cmd,0)，被 len==0 分支安全忽略。
+ void poll() {
+   uint8_t readBudget = 32;
+   while (readBudget--&& BTSerial.available() > 0) {
+@@ -202,30 +67,11 @@
+     }
+   }
+ }
+-
+-// handleLine() —— 一条命令的完整分发链。
+-// 参数: cmd/len = 行内容（不含换行，允许前后空格）。返回: void。
+-// 调用者: poll()。频率: 面板手点级别（每条命令一次）。
+-// 边界: 所有回显经局部 QueuedBtReply，函数返回时整行入队；
+-//       数值非法回 ERR，未知键回 ERR:unknown cmd，非数字开头的残余单字母命令静默忽略。
+-//
+-// 分发顺序（不可调换，否则命令会被拆坏）：
+-//   两字母 SP/SV/EG/MS → 急停整词 ST → 整词 SAVE/LOAD/DEF → '?' → '!' → '~'/'&' → '^'/'@'
+-//   → 数字守卫 → 单字母 22 项 + V/C → markDirtyIfParam + 回显。
+ void handleLine(char * cmd, uint8_t len) {
+   QueuedBtReply reply;
+-  // 运行时可调增益先拦（TF/TB/EG），它们在下面被拆成单字母之前必须命中
+-  // 两字母通路必须先拦：否则 "SP 8" 会被拆成 key='S' + 值 "P 8"（非法→静默丢弃）。
+-  // 注：旧注释写的是"先拦 TF/TB/EG"，TF/TB 是历史命令，当前实现只拦 EG/SP/SV/MS。
+   if (handleTunableCommand(cmd, len, reply)) return;
+-  // 急停 ST：无值整词命令，必须在单字母解析（key='S'）之前拦；否则 "ST" 会被拆成
+-  //   S+"T" 然后被数值守卫静默丢弃。放在 SP/SV/MS 之后（前两个字符相同不会互相误命中）。
+   if (handleEstopCommand(cmd, len, reply)) return;
+-  // 整词命令先拦截：SAVE/LOAD/DEF 没有数值，若走下面的"key + 值"解析会被
+-  // 拆成 S+"AVE"、L+"OAD"、D+"EF" 然后被数值守卫静默丢弃。
+   if (handleParamWord(cmd, len, reply)) return;  // SAVE / LOAD / DEF
+-
+-  // 跳过前导空格
+   while (len > 0 && (* cmd == ' ' || * cmd == '\t')) {
+     cmd++;
+     len--;
+@@ -240,258 +86,23 @@
+   }
+   uint8_t vlen = len;
+   while (vlen > 0 && (cmd[vlen - 1] == ' ' || cmd[vlen - 1] == '\r' || cmd[vlen - 1] == '\n')) vlen--;
+-  // ============================================================
+-  // '?' —— 参数回显（PAR 一行 + JOGCFG 一行）
+-  // ============================================================
+-  // 回显顺序（面板解析按 KEY=VALUE 取，顺序本身只是显示习惯）：
+-  //   P D O Z L S R F G T U K I N W J E B H X Y M   ← 22 项（顺序与 flash 存储顺序不同！）
+-  //   EG SAVED SP SV MS                             ← 运行时量
+-  //   然后 JOGCFG kp limit                          ← positionLean 配置
+-  // 单位/默认（与 params.cpp 逐槽注释一致）：
+-  //   P=直立P 1000 / D=直立D 100 / O=平衡点 2.99° / Z=角度死区 0° /
+-  //   L=输出限幅 1750Hz / S=每10ms增量限幅 100Hz / R=直立PD→增量比例 0.10 /
+-  //   F=外环全权限角 5° / G=外环退出角 10° / T=转向P 0 / U=转向D 0 /
+-  //   K=速度环P -0.10 deg per (count/50ms) / I=速度环I 0 / N=速度修正角上限 0.8° /
+-  //   W=积分限幅 50 / J=误差死区 2.0 count/50ms / E=速度环D 0 /
+-  //   B=高速加速保护起点 1000Hz / H=高速每10ms增量上限 40Hz /
+-  //   X=位置P 0.02 (count/50ms)/count / Y=位置目标速度上限 0.30 count/50ms(=0.56mm/s) /
+-  //   M=位置死区 12 count(=1.11mm)。
+-  //   EG=0.05（deg per count/50ms）；SAVED=1 与 flash 一致 / 0 有改动未存；
+-  //   SP=当前速度指令 count/50ms；SV=speedKp（与 K 显示的是同一个变量，属历史重复）；
+-  //   MS=速度指令上限 count/50ms（默认 30）。
+-  // 行首固定标志（面板兼容用的硬编码，不是实时状态）：
+-  //   TURN=2 MOVE=5 SMOOTH=1 MOTION=2 FW=20261125M
+-  //   TILTMAX=ManualPitchControl::maxAngle=2.00° —— 这是 ^ 手动俯仰的限幅，
+-  //   不是倒地角（倒地角是 75°）。
+-  // ============================================================
+   if (key == '?') {
+-    prepareCommandResponse();
+-    reply.print("PAR: TURN=2 MOVE=5 SMOOTH=1 MOTION=2 FW=20261125M TILTMAX=");
+-    reply.print(ManualPitchControl::maxAngle, 2);
+-    reply.print(" ");
+-#if CONTROL_SCHEME == 1 && WSC_INTERNAL_VELOCITY_LOOP
+-    reply.print("DIST=0 ");
+-#else
+-    reply.print("DIST=1 ");
+-#endif
+-    reply.print("P=");
+-    reply.print(balanceKp, 2);
+-    reply.print(" D=");
+-    reply.print(balanceKd, 2);
+-    reply.print(" O=");
+-    reply.print(balanceAngleOffset, 2);
+-    reply.print(" Z=");
+-    reply.print(BALANCE_ANGLE_DEADBAND_DEG, 2);
+-    reply.print(" L=");
+-    reply.print(BALANCE_OUTPUT_LIMIT_HZ, 1);
+-    reply.print(" S=");
+-    reply.print(BALANCE_OUTPUT_SLEW_HZ, 1);
+-    reply.print(" R=");
+-    reply.print(BALANCE_ACCEL_SCALE, 4);
+-    reply.print(" F=");
+-    reply.print(OUTER_FULL_ANGLE_DEG, 2);
+-    reply.print(" G=");
+-    reply.print(OUTER_DISABLE_ANGLE_DEG, 2);
+-    reply.print(" T=");
+-    reply.print(turnKp, 2);
+-    reply.print(" U=");
+-    reply.print(turnKd, 2);
+-    reply.print(" K=");
+-    reply.print(speedKp, 2);
+-    reply.print(" I=");
+-    reply.print(speedKi, 2);
+-    reply.print(" N=");
+-    reply.print(MAX_SPEED_ANGLE, 2);
+-    reply.print(" W=");
+-    reply.print(SPEED_INTEGRAL_LIMIT, 1);
+-    reply.print(" J=");
+-    reply.print(SPEED_ERROR_DEADBAND, 2);
+-    reply.print(" E=");
+-    reply.print(speedKd, 3);
+-    reply.print(" B=");
+-    reply.print(HIGH_SPEED_ACCEL_START_HZ, 1);
+-    reply.print(" H=");
+-    reply.print(HIGH_SPEED_ACCEL_LIMIT_HZ, 1);
+-    reply.print(" X=");
+-    reply.print(positionKp, 4);
+-    reply.print(" Y=");
+-    reply.print(MAX_POSITION_RETURN_SPEED, 2);
+-    reply.print(" M=");
+-    reply.print(POSITION_DEADBAND_COUNT, 2);
+-    // 运动环的运行时增益（EG 可以改；SP 是当前速度指令）
+-    reply.print(" EG=");
+-    reply.print(motionLean.errorGain, 3);
+-    // SAVED=1：当前 RAM 参数与 flash 记录一致；0：改过没存（面板显示橙色提示）
+-    reply.print(" SAVED=");
+-    reply.print(savedFlag());
+-    // SP 追加在 PAR 行最末尾：接口语义值（SP>0=后退，0=停车；内部 speedCmd 已取反，这里显示接口值）
+-    reply.print(" SP=");
+-    reply.print(- speedCmd, 3);
+-    // SV：速度环 P 增益（在线可调，用于定极性与标定倾角/速度）
+-    reply.print(" SV=");
+-    reply.print(speedKp, 4);
+-    reply.print(" MS=");
+-    reply.print(MAX_TARGET_FORWARD_SPEED, 3);
+-    reply.println();
+-    reply.print("JOGCFG ");
+-    reply.print(positionLean.kp, 4);
+-    reply.print(' ');
+-    reply.println(positionLean.limit, 3);
+-    return;
+-  }
+-  // '!'（不带值）—— 驱动/调度诊断回显，按编译宏选 TMC 工作模式：
+-  //   TMC_STANDALONE_STEP_DIR: STEP 边沿数、周期、overrun、maxGapUs、maxWorkUs、
+-  //                            encoderMode(0 双路/1 仅enc1/2 仅enc2)、softTicks(换向软窗口剩余)
+-  //   TMC_GPIO_WRITE_ONLY:     仅报告已发送字节数（无读回，不代表配置成功）
+-  //   其它:                    "TMC READBACK MODE"
+-  // 单位: 周期/耗时为 us；overrun / 边沿数为次数。全部只读，不改状态。
+-  if (key == '!' && vlen == 0) {
+-    prepareCommandResponse();
+-#if TMC_STANDALONE_STEP_DIR
+-    reply.println("TMC STEP/DIR standalone: hardware-selected mode");
+-    reply.print("STEP edges=");
+-    reply.print(control::step1.risingEdges);
+-    reply.print('/');
+-    reply.print(control::step2.risingEdges);
+-    reply.print(" periodUs=");
+-    reply.print(control::step1.periodTicks);
+-    reply.print('/');
+-    reply.print(control::step2.periodTicks);
+-    reply.print(" overrun=");
+-    reply.print(controlOverrunCount);
+-    reply.print(" maxGapUs=");
+-    reply.print(controlMaxGapUs);
+-    reply.print(" maxWorkUs=");
+-    reply.println(controlMaxWorkUs);
+-    reply.print("encoderMode=");
+-    reply.print(rawSpeedEncoderMode);
+-    reply.print(" softTicks=");
+-    reply.println(reversalSoftTicksRemaining);
+-#elif TMC_GPIO_WRITE_ONLY
+-    reply.print("TMC WRITE-ONLY SENT rearBytes=");
+-    reply.print(control::rearTmcUart.txCount);
+-    reply.print(" frontBytes=");
+-    reply.print(control::frontTmcUart.txCount);
+-    reply.println(" spreadCycle=REQUESTED microsteps=16 UNVERIFIED");
+-#else
+-    reply.println("TMC READBACK MODE");
+-#endif
+-    // Phase A/L5 诊断：估计值与 100ms 位置差分的"持续不一致"统计（只读，不参与控制）。
+-    // events=连续 0.5s 不一致的累计次数；lastDiff=最近一次偏差 (vehicleSpeed-posDiffSpeed) count/50ms。
+-    reply.print("speedMismatchEvents=");
+-    reply.print(speedMismatchEvents);
+-    reply.print(" lastMismatchDiff=");
+-    reply.println(lastMismatchDiff);
+-    // 链路安全看护（2026-11-25）：SP 超时次数 / 最近一次 SP 距今 ms（上电后未收到=none）/ ST 急停次数。
+-    // 超时与急停都只累计计数、不主动发 BLE，9600 波特带宽只按需回显（本行是 `!` 命令触发的）。
+-    reply.print("spWatchdog: timeoutCount=");
+-    reply.print(spTimeoutCount);
+-    reply.print(" spAgeMs=");
+-    if (lastSpeedCmdMs != 0) reply.print((unsigned long)(millis() - lastSpeedCmdMs));
+-    else reply.print("none");
+-    reply.print(" estopCount=");
+-    reply.println(estopCount);
+-    // 符号链自检（task-15）：print 期望链（SP=+8）与实际值，物理标定时看 actual 那一半。
+-    // 期望：SP>0(后退) → speedCmd=-8 → leanFF=BODY_FORWARD_SIGN*kLeanFF*(-8) → targetO 符号=leanFF 符号。
+-    {
+-      const float expectedCmd = -8.0f;                                  // SP=+8 的内部 speedCmd
+-      const float expectedFF = BODY_FORWARD_SIGN * kLeanFF * expectedCmd;
+-      reply.print("signChain: S=");
+-      reply.print(BODY_FORWARD_SIGN, 0);
+-      reply.print(" dir=");
+-      reply.print(speedLoopDirection);
+-      reply.print(" kFF=");
+-      reply.print(kLeanFF, 3);
+-      reply.print(" | SP=+8 => speedCmd=");
+-      reply.print(expectedCmd, 1);
+-      reply.print(" leanFF=");
+-      reply.print(expectedFF, 3);
+-      reply.print(" targetO=");
+-      reply.print(expectedFF > 0.0f ? "ABOVE" : (expectedFF < 0.0f ? "BELOW" : "ZERO"));
+-      reply.println();
+-      reply.print("signChain actual: speedCmd=");
+-      reply.print(speedCmd, 2);
+-      reply.print(" leanFF=");
+-      reply.print(remote::motionLeanFeedForward(), 3);
+-      reply.print(" targetO=");
+-      reply.print(targetBalanceAngle - balanceAngleOffset, 2);
+-      reply.println(" deg");
+-    }
+-    // 跨通路一致性自检（task-16）：打印"内部约定下的实际符号"+ "SP=+8 按当前符号链的预计位移方向"，
+-    // 便于上机一测就知道问题在链路哪一段（接口转换 / 前馈 / 反馈 / 编码器方向 / 物理映射）。
+-    // 内部约定（必须与代码一致，不要凭直觉）：
+-    //   vehicleSpeed 正 = 前进（v+=fwd）；vehiclePosition 正 = 后退（pos+=bwd，11-19 位移口径：+pos=后退）；
+-    //   speedCmd 正 = 前进（cmd+=fwd，SP 入口已取反：SP>0=后退 → speedCmd<0）。
+-    {
+-      reply.print("signChain2 conv: v(+)=fwd pos(+)=bwd cmd(+)=fwd | actual: vehicleSpeed=");
+-      reply.print(vehicleSpeed, 2);
+-      reply.print((vehicleSpeed > 0.0f) ? "(+fwd)" : (vehicleSpeed < 0.0f ? "(-bwd)" : "(0)"));
+-      reply.print(" pos=");
+-      reply.print(vehiclePosition, 1);
+-      reply.print((vehiclePosition > 0.0f) ? "(+bwd)" : (vehiclePosition < 0.0f ? "(-fwd)" : "(0)"));
+-      reply.print(" speedCmd=");
+-      reply.print(speedCmd, 2);
+-      reply.print((speedCmd > 0.0f) ? "(+fwd)" : (speedCmd < 0.0f ? "(-bwd)" : "(0)"));
+-      reply.print(" filtered=");
+-      reply.println(vehicleSpeedFiltered, 2);
+-      // SP=+8（接口：后退）按"当前符号链"推一遍：接口转换 → 前馈 → 反馈 → 目标角 → 预计位移方向。
+-      // 说明：corr 用当前滤波速度算（静态≈0，即 P 的饱和方向），未做 N 限幅/slew（只判符号）；authority 按 1 归一化。
+-      const float spTest = 8.0f;                              // 接口 SP=+8（后退）
+-      const float cmdTest = - spTest;                         // 接口转换（唯一一次）：内部负=后退
+-      const float ffTest = BODY_FORWARD_SIGN * kLeanFF * cmdTest;
+-      const float errTest = cmdTest - vehicleSpeedFiltered;   // 静态时≈-8
+-      const float pTest = speedKp * errTest;
+-      const float corrTest = speedLoopDirection * pTest;      // 符号量（未限幅）
+-      const float targetTest = corrTest + ffTest;             // 目标角相对 O 的偏置（deg，只判符号）
+-      // 物理映射（由 BODY_FORWARD_SIGN 编码）：S=-1 时"目标角高于 O ⇒ 后退 ⇒ +pos"；S=+1 反之。
+-      const int signTarget = targetTest > 0.0f ? 1 : (targetTest < 0.0f ? - 1: 0);
+-      const int signExpectPos = (int)(- BODY_FORWARD_SIGN) * signTarget;
+-      reply.print("signChain2 SP=+8 => speedCmd=");
+-      reply.print(cmdTest, 1);
+-      reply.print(" leanFF=");
+-      reply.print(ffTest, 3);
+-      reply.print(" corr=");
+-      reply.print(corrTest, 3);
+-      reply.print(" targetO=");
+-      reply.print(signTarget > 0 ? "ABOVE" : (signTarget < 0 ? "BELOW" : "ZERO"));
+-      reply.print(" | physical_expect=");
+-      reply.print(signExpectPos > 0 ? "+pos(backward)" : (signExpectPos < 0 ? "-pos(forward)" : "N/A"));
+-      reply.print(" interface_expect=+pos(backward) => ");
+-      reply.println(signExpectPos > 0 ? "OK" : "MISMATCH");
+-    }
+-    // 速度测量低通（task-13）：tau 秒（0=禁用透传）+ 实际 alpha=dt/(tau+dt)，dt=CONTROL_DT×4=0.01s。
+-    {
+-      const float speedFilterDt = CONTROL_DT * 4.0f;
+-      reply.print("speedTauS=");
+-      reply.print(control::speedMeasTauS, 3);
+-      reply.print(" speedTauAlpha=");
+-      reply.println((control::speedMeasTauS > 0.0f)
+-                      ? (speedFilterDt / (control::speedMeasTauS + speedFilterDt)) : 1.0f, 4);
+-    }
+-#if JETSON_UART
+-    // Jetson 有线链路（第二串口）计数：uart=编译选择的 USART 号；tx=成功入队帧数；
+-    // drop=环形缓冲满而整帧丢弃数；rx=已分发命令行数；bad=超长被整行丢弃的行数。
+-    // JETSON_UART=0 时整行被预处理器剔除，既有 `!` 输出格式一个字节都不变。
+-    {
+-      const jetson_link::Counters jetsonCounters = jetson_link::counters();
+-      reply.print("jetson: uart=");
+-      reply.print(JETSON_UART);
+-      reply.print(" tx=");
+-      reply.print(jetsonCounters.txFrames);
+-      reply.print(" drop=");
+-      reply.print(jetsonCounters.txDropped);
+-      reply.print(" rx=");
+-      reply.print(jetsonCounters.rxFrames);
+-      reply.print(" bad=");
+-      reply.println(jetsonCounters.badLines);
+-    }
+-#endif
+-    return;
+-  }
+-  // 无值的单字母命令到此为止（例如只发一个 "C" 不会捕获位置，
+-  // 必须带一个数字，如 "C 0" —— 见下面的数值守卫与 'C' 分支）。
++    reply.print("PAR: CTRL=PID_STEP PROFILE=7 TURN=2 MOVE=6 MOTION=3 DIST=1 FW=20261201P");
++    const char keys[]="PDOLSKXYMTU";
++    const float values[]={balanceKp,balanceKd,balanceAngleOffset,BALANCE_OUTPUT_LIMIT_HZ,
++      MAX_WHEEL_ACCEL_MPS2,speedKp,positionKp,MAX_POSITION_RETURN_SPEED,POSITION_DEADBAND_COUNT,turnKp,turnKd};
++    for(unsigned i=0;i<sizeof(keys)-1;++i){reply.print(' ');reply.print(keys[i]);reply.print('=');reply.print(values[i],4);}
++    reply.print(" SAVED=");reply.print(savedFlag());reply.print(" SP=");reply.print(-speedCmd,3);
++    reply.print(" MS=");reply.println(MAX_TARGET_FORWARD_SPEED,3);
++    return;
++  }
++  if (key == '!' && len == 1) {
++    reply.print("PID_STEP pitch=");reply.print(pitch,3);reply.print(" O=");reply.print(balanceAngleOffset,3);
++    reply.print(" vref=");reply.print(targetForwardSpeed,3);reply.print(" v=");reply.print(vehicleSpeed,3);
++    reply.print(" accel=");reply.print(balanceAccelLimitedOutput,4);reply.print(" STEP=");reply.println(finalBalanceOutput,1);
++    return;
++  }
+   if (vlen == 0) return;
+-  // 单字母通路的值缓冲：最多 31 个字符 + '\0'；超长直接回 ERR:value too long。
+   char vbuf[32];
+   if (vlen >= sizeof (vbuf)) {
+     reply.println("ERR:value too long");
+@@ -499,39 +110,7 @@
+   }
+   for (uint8_t i = 0; i < vlen; i++) vbuf[i] = cmd[i];
+   vbuf[vlen] = '\0';
+-  // '!'（带值）—— JOGCFG 位置点动配置：格式 "! kp,limit"。
+-  // kp: positionLean.kp，单位 deg per count，合法范围 [0, 0.02]；
+-  // limit: positionLean.limit，单位 deg，合法范围 [0.05, 0.50]（默认 0.005 / 0.30）。
+-  // 边界: 解析失败回 ERR:invalid jog config；点动/倾角动作进行中拒绝修改
+-  //       （ERR:stop jog before config）。只改 RAM，不持久化。
+-  if (key == '!') {
+-    float kp = 0, limit = 0;
+-    if (!parseJogConfig(vbuf, kp, limit)) {
+-      reply.println("ERR:invalid jog config");
+-      return;
+-    }
+-    if (positionJog.active || positionLean.busy()) {
+-      reply.println("ERR:stop jog before config");
+-      return;
+-    }
+-    positionLean.kp = kp;
+-    positionLean.limit = limit;
+-    reply.print("JOGCFG ");
+-    reply.print(kp, 4);
+-    reply.print(' ');
+-    reply.println(limit, 3);
+-    return;
+-  }
+-  // '~' / '&' —— 位置点动协议（面板/上位机用）
+-  //   '~ id,delta'：一帧点动。id 为递增序号（uint32，只认同一次/更新的 id），
+-  //                delta 单位 count，|delta|<=200；0=取消并原地驻车，非零=相对当前位置定距。
+-  //   '& id'      ：心跳，active 且 id==当前序号时刷新 lastHeartbeat。
+-  // 边界/守卫：
+-  //   * id 不新则不重建目标，仍回 JOG 状态并刷新同序号心跳；
+-  //   * 起步条件：手动通路不活动、IMU 正常、|pitch-O|<=5°、速度环开着(K!=0)、
+-  //     X位置环开启、至少一路编码器可信、无其他点动 —— 否则 ERR:jog needs upright idle vehicle；
+-  //   * 心跳超时 1000ms → LINK_LOST；点动总时长 >15s → TIMEOUT；编码器来源切换 → SOURCE_CHANGED。
+-  // 回显: "JOG <sequence> <active> <reason>"，reason 见 PositionJog::Reason。
++  if (key == '!') {reply.println("ERR:JOGCFG retired; use X/Y/M");return;}
+   if (key == '~' || key == '&') {
+     uint32_t id = 0;
+     float delta = 0;
+@@ -573,18 +152,6 @@
+     reply.println(positionJog.reason);
+     return;
+   }
+-  // '^' / '@' —— 手动运动通路（前馈+误差的手动倾角，与 SP 速度通路互斥）
+-  //   '^ turnHz,forwardDeg'：turn 为转向 STEP 频率差分，单位 Hz，钳 ±300Hz；
+-  //                          forward 为相对平衡点的俯仰角，单位度，|forward|<=2.0°
+-  //                          （ManualPitchControl::maxAngle），超限回 ERR。
+-  //   '@' 与 '^' 同格式但只允许 0,0（兼容老面板的"停车"）。
+-  // 边界/守卫：
+-  //   * forward!=0 时：若 ^ 不在动作、或 IMU 故障、或 |pitch-O|>5°、
+-  //     或当前目标角偏移非法，则回 ERR:angle hold needs upright ready vehicle；
+-  //   * 首次进入用当前目标角 seed，避免目标角跳变；
+-  //   * 转向非 0 时会先停掉位置点动；
+-  //   * 命令超时 350ms 未刷新即自动回 0（手动通路最长作用 350ms/帧）。
+-  // 成功回 "MOTION OK"。
+   if (key == '^' || key == '@') {
+     float turn, forward;
+     if (!remote::parseManualMotion(vbuf, turn, forward)) {
+@@ -595,7 +162,6 @@
+       reply.println("ERR:use fixed-angle ^ command");
+       return;
+     }
+-    // 2026-11-10: forward is a speed gear now, accept 0..maxAngle instead of only +/-2
+     if (forward != 0 && fabsf(forward) > ManualPitchControl::maxAngle) {
+       reply.println("ERR:forward gear out of range");
+       return;
+@@ -615,9 +181,6 @@
+     reply.println("MOTION OK");
+     return;
+   }
+-  // 数值守卫：单字母命令的值必须以 0-9 / '-' / '.' 开头，否则静默忽略（不回 ERR）。
+-  // 目的：SAVE/LOAD/DEF 等已经被整词通路拦掉，剩下的非数字串不应被 strtof 当成 0 误设参数。
+-  // 值必须为数字，否则忽略（防 "SAVE"/"DEF" 等非数字串被误当 key+val=0 误设）
+   {
+     char c0 = vbuf[0];
+     if (!((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '.')) return;
+@@ -628,140 +191,27 @@
+     reply.println("ERR:invalid value");
+     return;
+   }
+-  // ============================================================
+-  // 单字母参数写入（22 项 + V 转向 / C 位置目标捕获）
+-  // 回显: "<键大写>=<值> OK"，并 markDirtyIfParam() 置"未保存"。
+-  // 逐项含义见每个赋值语句的行尾注释；单位/实测边界详见 params.cpp 的 22 槽注释。
+-  // 注意: 这里只改 RAM；要断电保持必须再发 SAVE。
+-  // ============================================================
+-  switch (key) {
+-    case 'P':
+-    case 'p':
+-      balanceKp = val;  // P 直立环P，默认1000：1°角度误差→1000Hz原始输出（再乘R得每10ms增量）
++  switch(toupper((unsigned char)key)) {
++    case 'P':balanceKp=val=clampf(val,0,200);break;
++    case 'D':balanceKd=val=clampf(val,0,50);break;
++    case 'O':balanceAngleOffset=val=clampf(val,-30,30);break;
++    case 'L':BALANCE_OUTPUT_LIMIT_HZ=val=clampf(val,0,MAX_STEP_HZ);break;
++    case 'S':MAX_WHEEL_ACCEL_MPS2=val=clampf(val,.01f,10);break;
++    case 'K':speedKp=val=clampf(val,0,50);break;
++    case 'X':{
++      const bool enabled=control::positionLoopActive();
++      positionKp=val=clampf(val,0,10);
++      if(enabled!=control::positionLoopActive())remote::captureCurrentPositionTarget();
+       break;
+-    case 'D':
+-    case 'd':
+-      balanceKd = val;  // D 直立环D，默认100：陀螺角速度阻尼，单位 Hz 每 (度/s)
+-      break;
+-    case 'O':
+-    case 'o':
+-      balanceAngleOffset = val;  // O 机械平衡点，默认2.99°，实测随摆放面漂移 2.99→3.365→4.35
+-      break;
+-    case 'Z':
+-    case 'z':
+-      BALANCE_ANGLE_DEADBAND_DEG = val;  // Z 直立环角度死区，默认0°（历史 3→1.5→0.5→0）
+-      break;
+-    case 'L':
+-    case 'l':
+-      BALANCE_OUTPUT_LIMIT_HZ = fabsf(val);  // L 直立输出限幅，默认1750Hz（finalBalanceOutput 钳位，防高频失步）
+-      break;
+-    case 'S':
+-    case 's':
+-      BALANCE_OUTPUT_SLEW_HZ = fabsf(val);  // S 每10ms最大增量，默认100Hz/update（=10000Hz/s）
+-      break;
+-    case 'R':
+-    case 'r':
+-      BALANCE_ACCEL_SCALE = fabsf(val);  // R 直立PD→频率增量比例，默认0.10
+-      break;
+-    case 'F':
+-    case 'f':
+-      OUTER_FULL_ANGLE_DEG = val;  // F 外环全权限角，默认5°：|pitch-O|<=5° 时外环权限=1
+-      break;
+-    case 'G':
+-    case 'g':
+-      OUTER_DISABLE_ANGLE_DEG = val;  // G 外环退出角，默认10°：>=10° 外环权限=0，只留直立PD
+-      break;
+-    case 'V':
+-    case 'v':
+-      if (val != 0 && positionJog.active) remote::stopPositionJog(PositionJog::STOP);
+-      manualTurn.command(val, millis());  // V 手动转向 STEP 频率差分，单位Hz，钳±300Hz，350ms 无刷新自动回0
+-      val = manualTurn.requested;
+-      break;
+-    case 'T':
+-    case 't':
+-      turnKp = val;  // T 转向环P，默认0（转向环当前关闭）
+-      break;
+-    case 'U':
+-    case 'u':
+-      turnKd = val;  // U 转向环D，默认0（转向环当前关闭）
+-      break;
+-    case 'K':
+-    case 'k':
+-      speedKp = val;  // K 速度环P，默认-0.10 deg per (count/50ms)；|err|>8 即达 N=0.8° 饱和
+-      break;
+-    case 'I':
+-    case 'i':
+-      speedKi = val;  // I 速度环I，默认0（加积分在静摩擦下变极限环，稳态反向）
+-      break;
+-    case 'N':
+-    case 'n':
+-      MAX_SPEED_ANGLE = val;  // N 速度修正角上限，默认0.8°（稳定边界；N=2.0 会反向猛拽翻车）
+-      break;
+-    case 'W':
+-    case 'w':
+-      SPEED_INTEGRAL_LIMIT = val;  // W 积分累积限幅，默认50（误差×秒，非deg）
+-      break;
+-    case 'J':
+-    case 'j':
+-      SPEED_ERROR_DEADBAND = val;  // J 速度误差死区，默认2.0 count/50ms（只门控积分）
+-      break;
+-    case 'E':
+-    case 'e':
+-      speedKd = val;  // E 速度误差微分增益，默认0
+-      break;
+-    case 'H':
+-    case 'h':
+-      HIGH_SPEED_ACCEL_LIMIT_HZ = fabsf(val);  // H 高速继续加速时每10ms增量上限，默认40Hz
+-      break;
+-    case 'B':
+-    case 'b':
+-      HIGH_SPEED_ACCEL_START_HZ = fabsf(val);  // B 高速加速保护起点，默认1000Hz
+-      break;
+-    case 'X':
+-    case 'x':
+-      {
+-        bool wasEnabled = positionKp > 0.000001f;
+-        positionKp = fabsf(val);  // X 位置环P，默认0.02；置0=关位置环（2026-11-20 实测用 RAM X=0）
+-        bool nowEnabled = positionKp > 0.000001f;
+-        if (!wasEnabled && nowEnabled && !positionHoldSuspended) remote::captureCurrentPositionTarget();
+-        if (!nowEnabled) {
+-          positionSpeedTarget = 0.0f;
+-          targetForwardSpeed = 0.0f;
+-      }
+-      positionHoldWasEnabled = nowEnabled;
+-      break;
+-    }
+-    case 'Y':
+-    case 'y':
+-      MAX_POSITION_RETURN_SPEED = fabsf(val);  // Y 位置环目标速度限幅，默认0.30 count/50ms（=0.56mm/s）
+-      break;
+-    case 'M':
+-    case 'm':
+-      POSITION_DEADBAND_COUNT = fabsf(val);  // M 位置死区，默认12 count（约1.11mm）
+-      break;
+-    case 'Q':
+-    case 'q':
+-      // Q 速度测量低通 tau（秒）：调试用运行时覆盖，不持久化、不进 22 项参数表（task-13）。
+-      // 0 = 禁用低通（回到直接透传）；否则 clamp 0.02~1.0，防 0/巨值分别造成无阻尼或纯延迟。
+-      // 扫参示例：Q 0.05 / Q 0.10 / Q 0.15 / Q 0.25；重启回 cfg.h 默认 0.15。
+-      // 注：字母 V 已被"手动转向"占用（case 'V'），故 tau 用 Q。
+-      control::speedMeasTauS = (val == 0.0f) ? 0.0f
+-                              : clampf(val, SPEED_MEAS_TAU_MIN_S, SPEED_MEAS_TAU_MAX_S);
+-      val = control::speedMeasTauS;  // 回显实际生效值（被 clamp 时能看出来）
+-      break;
+-    case 'C':
+-    case 'c':
+-      remote::captureCurrentPositionTarget();  // C 捕获当前位置为新的位置目标（需带一个数字，值本身不用）
+-      break;
+-    default:
+-      prepareCommandResponse();
+-      reply.println("ERR:unknown cmd");  // 未知键：回显 ERR:unknown cmd
+-      return;
+-  }
+-  // 单字母写参数后：若键在 22 项表里，把 paramDirty 置 1（PAR 的 SAVED 变 0）。
+-  // 注意: 两字母通路（SP/SV/EG/MS）在函数开头就 return 了，不走这里 ——
+-  //   其中 SV 改的 speedKp 属于 22 项参数，所以改 SV 后 SAVED 不会变 0（既有行为）。
+-  // prepareCommandResponse() 当前是空实现（见 telemetry.cpp），回显直接入队。
++    }
++    case 'Y':MAX_POSITION_RETURN_SPEED=val=clampf(val,0,112);break;
++    case 'M':POSITION_DEADBAND_COUNT=val=clampf(val,0,100);break;
++    case 'T':turnKp=val;break;
++    case 'U':turnKd=val;break;
++    case 'V':manualTurn.command(val,millis());break;
++    case 'C':remote::captureCurrentPositionTarget();break;
++    default:reply.println("ERR:retired or unknown parameter; PID uses P/D/O/L/S/K/X/Y/M/T/U");return;
++  }
+   markDirtyIfParam(key);  // 改过就要提示"未保存"
+   prepareCommandResponse();
+   reply.print(key);
+--- before/software/firmware/src/panel/param_store.h
++++ after/software/firmware/src/panel/param_store.h
+@@ -46,10 +46,10 @@
+ constexpr uint8_t  PARAM_COUNT    = 22;   // 与面板 22 项、PAR 回显顺序一致
+     // 记录格式版本：改参数顺序/语义必须 +1，否则旧记录会被当成有效值套到新语义上。
+     // 2026-11-12 从 2 升到 3，作废旧记录以让新默认值（O=4.0 那一版）生效。
+-constexpr uint16_t FORMAT_VERSION = 6;    // 2026-12-01完整回位试调基线；后续SAVE按v6保存自定义值。
++constexpr uint16_t FORMAT_VERSION = 7; // PID acceleration units; 22-slot physical layout unchanged.
+     // Same 22-slot layout; v4/v5 import the user-requested full v6 baseline.
+-constexpr uint16_t LEGACY_FORMAT_VERSION = 5;
+-constexpr uint16_t OLDER_FORMAT_VERSION = 4;
++constexpr uint16_t LEGACY_FORMAT_VERSION = 6;
++constexpr uint16_t OLDER_FORMAT_VERSION = 5;
+     // 记录魔数 "PCH3"（小端字节序列 'P','C','H','3'），用于快速排除空白/垃圾扇区。
+ constexpr uint32_t RECORD_MAGIC   = 0x50434833u;  // "PCH3"
+     // 擦除态字（NOR flash 擦后全 1）。扫描时"首字 == 该值"即视为空槽，后面不再看。
+@@ -282,7 +282,7 @@
+         // version(低 16 位) | count(高 16 位)
+         const uint16_t version = static_cast<uint16_t>(w[1] & 0xFFFFu);
+         if (version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION &&
+-            version != OLDER_FORMAT_VERSION) return false;
++            version != OLDER_FORMAT_VERSION && version != 4) return false;
+         if (static_cast<uint16_t>(w[1] >> 16) != PARAM_COUNT) return false;
+         // 有限性检查：自平衡车吃到 NaN/Inf 参数会直接失控，宁可回默认值
+         const float* v = reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(w) + 12);
+--- before/software/firmware/src/panel/params.cpp
++++ after/software/firmware/src/panel/params.cpp
+@@ -1,3 +1,4 @@
++// Profile v7: 11 active SI parameters in the unchanged 22-slot flash record; retired slots stay zero.
+ #include "panel/params.h"
+ 
+ #include "remote/remote_control.h"
+@@ -6,117 +7,43 @@
+ #ifdef STM32F4xx
+ #include "panel/param_flash_f4.h"
+ #endif
+-
+-// ============================================================
+-// panel/params.cpp —— 22 项参数表的落地 + 三层值语义 + 三个整词命令
+-//
+-// 本文件要做的事只有四件：
+-//   1) 把 22 个全局参数登记成一张"键 → 变量指针"的表（paramSlots）；
+-//   2) 开机把编译默认值抄一份（paramDefaults），并尝试用 flash 记录覆盖 RAM；
+-//   3) 整词命令 SAVE / LOAD / DEF；
+-//   4) 维护两个标志：paramDirty（RAM != flash 已保存）与 paramSaved（flash 里有有效记录），
+-//      它们合成 PAR 回显里的 SAVED。
+-//
+-// 单位换算（与 cmd.h 文件头一致）：
+-//   10.8 编码器 count = 1 mm；1 count/50ms = 20 count/s = 1.852 mm/s。
+-//   本文件只搬运 float，不解释单位；每项的单位/默认/实测边界见下面每个槽的注释。
+-//
+-// 持久化：只有这里会写 flash（经 ParamStore::Store().save()，扇区 10/11 双备份）。
+-//   RAM-only 的量（SP/MS/EG）不在本表里，SAVE 永远不保存它们。
+-// ============================================================
+ namespace panel {
+-
+-// ============================================================
+-// 22 项参数槽表
+-// （注：旧描述"顺序必须与 PAR 回显、面板 22 项一致"与当前实现不符，以代码为准：
+-//   本数组的顺序 = flash 记录里 values[] 的顺序 = 历史编译期参数顺序：
+-//     P D O Z L S R B H K I N W J E X Y M F G T U
+-//   而 PAR 回显是面板显示顺序：
+-//     P D O Z L S R F G T U K I N W J E B H X Y M
+-//   两者键集合相同、顺序不同。改本数组顺序会让已有 flash 记录被按新语义解释，
+-//   所以必须同步升 ParamStore::FORMAT_VERSION。）
+-//
+-// 每个槽 = { 键, 变量指针 }；键区分大小写时由 paramSlotIndexOf() 统一转大写。
+-// 单位/默认值/实测边界逐个写在下面 22 行里。
+-// ============================================================
+-// 顺序必须与 PAR 回显、面板 22 项一致；改顺序或语义要同步升 ParamStore::FORMAT_VERSION
+-// 槽定义：一个键 + 一个指向全局参数的指针（指针指向 core/ 里定义的变量本体）。
+ static const struct ParamSlotDef {
+   char key;
+   float * ptr;
+ }
+-
+-// 22 槽数组（下标 = flash 记录里 values[] 的下标）。
+-// 写法提醒：这些指针指向全局变量，命令与 DEF/LOAD 都直接改内存，立即生效。
+ paramSlots[ParamStore::PARAM_COUNT] = {
+-// 1  P  直立环 P：1° 角度误差 → 1000 Hz 原始输出（默认 1000；再乘 R=0.10 得每 10ms 增量）
+   { 'P', & balanceKp },
+-// 2  D  直立环 D：陀螺角速度阻尼，单位 Hz per (度/s)（默认 100）
+   { 'D', & balanceKd },
+-// 3  O  机械平衡点（目标角基准），单位度（默认 2.99）。实测随摆放面/装配漂移：2.99→3.365→4.35
+   { 'O', & balanceAngleOffset },
+-// 4  Z  直立环角度死区，单位度（默认 0；历史 3→1.5→0.5→0，越小纠偏越积极）
+   { 'Z', & BALANCE_ANGLE_DEADBAND_DEG },
+-// 5  L  直立输出总限幅，单位 Hz（默认 1750；finalBalanceOutput 钳位，防高频失步）
+   { 'L', & BALANCE_OUTPUT_LIMIT_HZ },
+-// 6  S  每 10ms 端点的最大频率增量，单位 Hz/update（默认 100 = 10000 Hz/s）
+-  { 'S', & BALANCE_OUTPUT_SLEW_HZ },
+-// 7  R  直立 PD 输出 → 每 10ms 频率增量的比例，无量纲（默认 0.10）
++  { 'S', & MAX_WHEEL_ACCEL_MPS2 },
+   { 'R', & BALANCE_ACCEL_SCALE },
+-// 8  B  高速"继续加速"保护的启动频率，单位 Hz（默认 1000；制动/反向增量不受它限制）
+   { 'B', & HIGH_SPEED_ACCEL_START_HZ },
+-// 9  H  高速继续加速时每 10ms 的增量上限，单位 Hz/update（默认 40）
+   { 'H', & HIGH_SPEED_ACCEL_LIMIT_HZ },
+-// 10 K  速度环 P，单位 deg per (count/50ms)（默认 -0.10；-0.02 太小、≥0.20 猛冲撞翻）
+   { 'K', & speedKp },
+-// 11 I  速度环 I，单位 deg per (count/50ms)·s（默认 0；加了会变极限环且稳态反向）
+   { 'I', & speedKi },
+-// 12 N  速度修正角上限，单位度（默认 0.8 = 稳定边界；N=2.0 会反向猛拽翻车）
+   { 'N', & MAX_SPEED_ANGLE },
+-// 13 W  积分累积限幅，单位 误差×秒（默认 50；纯 P 时无用）
+   { 'W', & SPEED_INTEGRAL_LIMIT },
+-// 14 J  速度误差死区，单位 count/50ms（默认 2.0；只门控积分，不影响 P）
+   { 'J', & SPEED_ERROR_DEADBAND },
+-// 15 E  速度误差微分增益，单位 deg per (count/50ms)/s（默认 0）
+   { 'E', & speedKd },
+-// 16 X  位置环 P，单位 (count/50ms)/count（默认 0.10；置 0 = 关位置环）
+   { 'X', & positionKp },
+-// 17 Y  位置环目标速度限幅，单位 count/50ms（默认 5 = 9.3 mm/s）
+   { 'Y', & MAX_POSITION_RETURN_SPEED },
+-// 18 M  位置死区，单位 编码器 count（默认 0.1 count；先扣死区再乘 X）
+   { 'M', & POSITION_DEADBAND_COUNT },
+-// 19 F  外环全权限角，单位度（默认 5：|pitch-O|<=5° 时 outerLoopAuthority=1）
+   { 'F', & OUTER_FULL_ANGLE_DEG },
+-// 20 G  外环退出角，单位度（默认 10：>=10° 外环权限=0，只留直立 PD 救车）
+   { 'G', & OUTER_DISABLE_ANGLE_DEG },
+-// 21 T  转向环 P，默认 0（转向环当前关闭，保留结构）
+   { 'T', & turnKp },
+-// 22 U  转向环 D，默认 0（同上）
+   { 'U', & turnKd },
+ };
+-
+-// 编译默认值快照（开机 paramsBoot() 抄一份）。
+-// 用途: DEF 命令把 RAM 恢复成这一组；它不是 flash 记录，也不参与 SAVE。
+ static float paramDefaults[ParamStore::PARAM_COUNT];  // 编译默认值（开机先抄一份）
+-// paramDirty：当前 RAM 值是否与 flash 已保存记录不一致（初值 true = 开机尚未核对）。
+-// SAVE 成功置 false；SAVE 失败/LOAD 失败保持；单字母改参数置 true。
+ static bool paramDirty = true;  // 当前 RAM 值 != flash 里已保存的记录
+-// paramSaved：flash 里是否存在一条可 LOAD 的有效记录（开机扫描或 SAVE/LOAD 成功时置 true）。
+-// 注意它不代表"RAM == flash"，那要看 paramDirty；两者合成 SAVED 标志。
+ static bool paramSaved = false;  // flash 里有可 LOAD 的有效记录
+-// 最近一次扫描结果（有效记录所在扇区、seq、各扇区下一个空槽）。
+-// 只在 paramsBoot()/SAVE/LOAD 时更新；不持久化（每次上电靠扫描重建）。
+ static ParamStore::Store::Scan paramScan;
+-// 平台适配：F407 实机上参数区映射到 flash 扇区 10/11；
+-// 主机回归不定义 STM32F4xx，此时 paramPort 不存在，相关函数只在目标板编译。
+ #ifdef STM32F4xx
+ static Stm32F4FlashPort paramFlashPort;
+ static ParamStore::FlashPort & paramPort = paramFlashPort;
+ #endif
+-
+-// paramSlotIndexOf() —— 键 → 槽下标。
+-// 参数: key 任一大小写字符。返回: 0..21，找不到返回 -1。
+-// 边界: 只做大写归一化后逐槽比较，O(22)，调用频率=命令级。
+ static int paramSlotIndexOf(char key) {
+   char upper = (char) toupper((unsigned char) key);
+   for (uint8_t i = 0; i < ParamStore::PARAM_COUNT;++i) {
+@@ -124,48 +51,36 @@
+   }
+   return - 1;
+ }
+-
+-// paramCollect() —— 把 22 个参数的当前 RAM 值拷进数组（SAVE 用）。
+-// 参数: values 长度必须 >= PARAM_COUNT。返回: void。
+ static void paramCollect(float * values) {
+   for (uint8_t i = 0; i < ParamStore::PARAM_COUNT;++i) values[i] = * paramSlots[i].ptr;
+ }
+-
+-// paramApply() —— 把数组写回 22 个全局参数（LOAD / DEF 用）。
+-// 参数: values 长度必须 >= PARAM_COUNT。返回: void。
+-// 边界: 只写有限值（isfinite），NaN/Inf 那一项跳过保留原值 —— 防止坏记录把车带失控。
+-static void paramApply(const float * values) {
+-  for (uint8_t i = 0; i < ParamStore::PARAM_COUNT;++i) {
+-    if (isfinite(values[i])) * paramSlots[i].ptr = values[i];
++static void paramApply(const float *values) {
++  for(uint8_t i=0;i<ParamStore::PARAM_COUNT;++i){
++    const char key=paramSlots[i].key;
++    if(!strchr("PDOLSKXYMTU",key)){*paramSlots[i].ptr=0;continue;}
++    if(isfinite(values[i]))*paramSlots[i].ptr=values[i];
+   }
++  balanceKp=clampf(balanceKp,0,200);balanceKd=clampf(balanceKd,0,50);
++  balanceAngleOffset=clampf(balanceAngleOffset,-30,30);
++  BALANCE_OUTPUT_LIMIT_HZ=clampf(BALANCE_OUTPUT_LIMIT_HZ,0,MAX_STEP_HZ);
++  MAX_WHEEL_ACCEL_MPS2=clampf(MAX_WHEEL_ACCEL_MPS2,.01f,10);
++  speedKp=clampf(speedKp,0,50);positionKp=clampf(positionKp,0,10);
++  MAX_POSITION_RETURN_SPEED=clampf(MAX_POSITION_RETURN_SPEED,0,112);
++  POSITION_DEADBAND_COUNT=clampf(POSITION_DEADBAND_COUNT,0,100);
+ }
+-
+-// v6 is the complete baseline explicitly requested on 2026-12-01.
+-// Only CRC-valid v4/v5 records reach this adapter. Apply the new defaults in RAM;
+-// do not erase or auto-SAVE. Subsequent v6 custom tuning restores unchanged.
+-static bool paramApplyStored(const float * values, uint16_t version) {
+-  const bool migrated = version != ParamStore::FORMAT_VERSION;
+-  paramApply(migrated ? paramDefaults : values);
+-  return migrated;
++static bool paramApplyStored(const float *values,uint16_t version) {
++  if(version==ParamStore::FORMAT_VERSION){paramApply(values);return false;}
++  const float oldO=values[paramSlotIndexOf('O')];
++  paramApply(paramDefaults);
++  if(isfinite(oldO)&&fabsf(oldO)<=30)balanceAngleOffset=oldO;
++  return true; // RAM only; never erase or auto-SAVE old profiles
+ }
+-
+-// 写 flash 会停住取指 0.5ms（换扇区擦除可到 1s+），必须车静止才允许
+ bool paramWriteAllowed() {
+   return !remote::isActive() && !positionJog.active && imuFailCount == 0;
+ }
+-
+-// 整词命令枚举（参数见 handleParamWord）。
+-// 整词命令：只有"整条命令恰好是一个词"才算命中，避免和 P/D/O… 单字母命令抢
+ enum ParamWordCommand {
+   PARAM_WORD_NONE = 0, PARAM_WORD_SAVE, PARAM_WORD_LOAD, PARAM_WORD_DEF
+ };
+-
+-// paramWordCommand() —— 把整行识别成 SAVE / LOAD / DEF（严格整词）。
+-// 参数: cmd/len = 整行。返回: 枚举值；不是这三个词则 PARAM_WORD_NONE。
+-// 边界:
+-//   * 先跳前导空格，再取一个由空格/TAB/CR/LF 界定的词（只取前 7 个字符）；
+-//   * 词后必须只剩空白（len==0 才算），否则 NONE —— 避免 "SAVE xxx" 被误当 SAVE；
+-//   * 词超长（truncated）→ NONE；大小写不敏感（统一转大写）。
+ static ParamWordCommand paramWordCommand(const char * cmd, uint8_t len) {
+   char word[8];
+   uint8_t n = 0;
+@@ -191,20 +106,8 @@
+   if (!strcmp(word, "DEF")) return PARAM_WORD_DEF;
+   return PARAM_WORD_NONE;
+ }
+-
+-// handleParamWord() —— 三个整词命令的执行体。
+-// 参数: cmd/len 整行；reply 回显缓冲。返回: true = 命中三条之一（含报错分支）。
+-// 调用者: handleLine()，在单字母解析之前。
+-// 边界: 三条都先过 paramWriteAllowed()（车必须静止）；
+-//       所有回显都在返回前由 QueuedBtReply 入队。
+-// SAVE / LOAD / DEF 整词命令：返回 true = 已处理（原 handleBtCommand 里的整词 switch）
+ bool handleParamWord(const char * cmd, uint8_t len, QueuedBtReply & reply) {
+   switch (paramWordCommand(cmd, len)) {
+-      // SAVE：把 22 项当前 RAM 值写成一条 flash 记录。
+-      // 成功: "SAVED OK seq=N"（运行期不再可能 sectorErased=1，见下），paramSaved=true、paramDirty=false。
+-      // 失败: "ERR:save failed"；若因"本扇区写满/无有效记录需要擦扇区"而失败（L4），
+-      //   回 "ERR:SAVE needs power-cycle (sector erase deferred)" —— 擦 128KB 扇区 1~2s 会打断控制。
+-      // 注意: 不保存 SP/MS/EG（它们不是 22 项），也不保存 O 之外的姿态量。
+     case PARAM_WORD_SAVE:
+       {
+         if (!paramWriteAllowed()) {
+@@ -215,8 +118,6 @@
+       paramCollect(values);
+       bool erasedSector = false;
+       bool eraseDeferred = false;
+-      // 2026-11-23 Phase A（L4）：运行期 SAVE 禁止擦扇区（F4 128KB 扇区擦除 1~2s 会打断 400Hz 控制）。
+-      // 普通追加写只有 1~3ms，不受影响；需要擦除时 store 直接失败并置 eraseDeferred，这里回错误。
+       bool ok = ParamStore::Store().save(paramPort, values, paramScan, erasedSector,
+                                          /*allowErase=*/false, eraseDeferred);
+       paramSaved = ok;
+@@ -232,10 +133,6 @@
+       reply.println();
+       return true;
+     }
+-      // LOAD：从 flash 读最新一条记录覆盖 RAM。
+-      // 成功: "LOAD OK seq=N"（paramSaved=true、paramDirty=false）。
+-      // 没有记录: "ERR:no saved params"（RAM 保持不变）。
+-      // 边界: 记录不存在/CRC 错/版本不符/含非有限值 → scan 不认为 found。
+     case PARAM_WORD_LOAD:
+       {
+         if (!paramWriteAllowed()) {
+@@ -255,13 +152,8 @@
+       reply.println((unsigned long) sc.seq);
+       return true;
+     }
+-      // DEF：把 RAM 恢复成编译默认值（只改 RAM，不动 flash）。
+-      // 回显 "DEF OK ram-only (SAVE to persist) SAVED=0"。
+-      // 用途: 现场"试一下出厂值"，满意再 SAVE；断电仍回到已保存的那一组。
+     case PARAM_WORD_DEF:
+       {
+-        // 只覆盖 RAM，不动 flash：DEF 之后断电仍回到已保存的那一组，
+-        // 相当于"试一下出厂值"。要固化再发一条 SAVE。
+         if (!paramWriteAllowed()) {
+           reply.println("ERR:DEF needs idle vehicle");
+           return true;
+@@ -277,23 +169,12 @@
+ 
+   return false;
+ }
+-
+-// markDirtyIfParam() —— 单字母参数被改后置"未保存"。
+-// 参数: key = 命令字符（大小写均可）。返回: void。
+-// 边界: 键不在 22 项表里则无动作；两字母通路（SP/SV/EG/MS）不调用本函数。
+ void markDirtyIfParam(char key) {
+   if (paramSlotIndexOf(key) >= 0) paramDirty = true;  // 改过就要提示"未保存"
+ }
+-
+-// savedFlag() —— PAR 回显 SAVED 字段。
+-// 返回: 0 = 有改动未存（paramDirty）或 flash 从没有效记录；1 = RAM 与 flash 一致。
+ int savedFlag() {
+   return paramDirty ? 0: (paramSaved ? 1: 0);
+ }
+-
+-// paramsBoot() —— 开机参数初始化（main.cpp setup() 调一次）。
+-// 流程: 抄编译默认值 → 扫 flash → 有记录就覆盖 RAM 并打印 → prepare() 预擦备用扇区。
+-// 参数/返回: 无。边界: 扫描失败/无记录 → 保持编译默认值，paramSaved=false（SAVED=0）。
+ void paramsBoot() {
+   for (uint8_t i = 0; i < ParamStore::PARAM_COUNT;++i) {
+     paramDefaults[i] = * paramSlots[i].ptr;
+@@ -308,8 +189,7 @@
+     BTSerial.print((unsigned long) paramScan.seq);
+     BTSerial.print(" sector=");
+     BTSerial.println((int) paramScan.sector);
+-    if (paramDirty) BTSerial.println("PARAMS: v6 baseline applied; SAVE to persist");
+-    // 当前扇区写满就先擦好另一块：这 1.1s 放在开机，比放在运行中安全得多
++    if (paramDirty) BTSerial.println("PARAMS: PID v7 gains applied; calibrated O retained; SAVE to persist");
+     ParamStore::Store().prepare(paramPort, paramScan);
+   } else {
+     BTSerial.println("PARAMS: compiled defaults");
+--- before/software/firmware/src/panel/telemetry.cpp
++++ after/software/firmware/src/panel/telemetry.cpp
+@@ -248,12 +248,12 @@
+ //   列 63 positionJog.speed        ×1000 → 0.001 count/50ms（当前实现恒 0）
+ //   列 64 positionJog.goal         ×100 → 0.01 count
+ //   列 65 positionJog.referenceSpeed ×1000 → 0.001 count/50ms
+-//   列 66 positionLean.requested   ×1000 → 0.001°
+-//   列 67 positionLean.applied     ×1000 → 0.001°
++//   列 66 0.0f   ×1000 → 0.001°
++//   列 67 0.0f     ×1000 → 0.001°
+ //   列 68 positionJog.arrival.error ×100 → 0.01 count
+ //   列 69 positionJog.arrival.goodWindows 连续达标窗口数，个
+-//   列 70 positionLean.kp          ×1000000 → 1e-6 deg/count
+-//   列 71 positionLean.limit       ×1000 → 0.001°
++//   列 70 0.0f          ×1000000 → 1e-6 deg/count
++//   列 71 0.0f       ×1000 → 0.001°
+ //   列 72 manualForward.rate       ×1000 → 0.001°/s
+ //   列 73 manualForward.phase      0 IDLE / 1 MOVE / 2 BRAKE
+ //   列 74 manualForward.normalAuthority ×1000 → 0.001（0~1，^ 通路回归权重）
+@@ -292,15 +292,15 @@
+   (int)(accPitch * 100.0f), // 28 加速度计角度 *100
+   (int)(kalmanBias * 1000.0f), // 29 legacy bias slot, Fusion build = 0
+   (int)(gyroIntegAngle * 100.0f), // 30 陀螺积分角 *100
+-  (int) balanceAccelRawOutput, // 31 直立PD换算的原始频率增量 Hz/update
+-  (int) balanceAccelLimitedOutput, // 32 S限幅后的频率增量 Hz/update
++  (int)(balanceAccelRawOutput * 1000.0f), // 31 直立PD换算的原始频率增量 Hz/update
++  (int)(balanceAccelLimitedOutput * 1000.0f), // 32 S限幅后的频率增量 Hz/update
+   (int) integratedMotorSpeedCommand, // 33 增量积分后的STEP频率 Hz
+   (int)(speedError * 1000.0f), // 34 速度误差 *1000
+-  (int)(speedPContribution * 100.0f), // 35 速度P项角度贡献 *100
++  (int)(speedPContribution * 1000.0f), // 35 速度P项角度贡献 *100
+   (int)(speedIContribution * 100.0f), // 36 速度I项角度贡献 *100
+   (int)(speedAngleUnclamped * 100.0f), // 37 N限幅前速度目标角 *100
+   (int)(speedAngleLimited * 100.0f), // 38 N限幅后、slew前目标角 *100
+-  (int) balanceAccelEffectiveLimit, // 39 本拍实际STEP频率增量限幅 Hz/update
++  (int)(balanceAccelEffectiveLimit * 1000.0f), // 39 本拍实际STEP频率增量限幅 Hz/update
+   (int) rawSpeedEncoderMode, // 40 编码器来源 0=双路平均 1=仅enc1 2=仅enc2
+   (int)(dynamicR * 1000.0f), // 41 legacy R slot (Fusion = 0)
+   (int)(accelMagnitudeError * 1000.0f), // 42 |加速度模长-1g|*1000（瞬时原始诊断；Fusion 不用旧动态R）
+@@ -312,7 +312,7 @@
+   (int)(telemKalmanBiasMax * 1000.0f), // 48 窗口内 kalmanBias 最大值 *1000
+   (int)(manualForward.requested * 1000.0f), (int)(manualForward.applied * 1000.0f), (int)(0.0f), // manualI1000：自学习已移除，固定 0（保持 D 帧列数不变）
+   (int) manualTurn.requested, (int) positionHoldSuspended, (manualForward.needsZero ? 1: 0) | (manualTurn.needsZero ? 2: 0), (unsigned long)(millis() - manualForward.receivedMs), 5, // manualControlMode: 5=fixed +/-2deg smooth hold
+-  (int)(targetVehiclePosition * 100), (int) positionJog.active, (unsigned long) positionJog.sequence, positionJog.reason, (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3)), (int)(positionJog.speed * 1000), (int)(positionJog.goal * 100), (int)(positionJog.referenceSpeed * 1000), (int)(positionLean.requested * 1000), (int)(positionLean.applied * 1000), (int)(positionJog.arrival.error * 100), positionJog.arrival.goodWindows, (int)(positionLean.kp * 1000000), (int)(positionLean.limit * 1000), (int)(manualForward.rate * 1000), manualForward.phase, (int)(manualForward.normalAuthority() * 1000));
++  (int)(targetVehiclePosition * 100), (int) positionJog.active, (unsigned long) positionJog.sequence, positionJog.reason, (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3)), (int)(positionJog.speed * 1000), (int)(positionJog.goal * 100), (int)(positionJog.referenceSpeed * 1000), (int)(0.0f * 1000), (int)(0.0f * 1000), (int)(positionJog.arrival.error * 100), positionJog.arrival.goodWindows, (int)(0.0f * 1000000), (int)(0.0f * 1000), (int)(manualForward.rate * 1000), manualForward.phase, (int)(manualForward.normalAuthority() * 1000));
+   if (n > 0 && (size_t) n < sizeof (line)) txPushLine(line, (uint16_t) n);
+   // 窗口极值清零，开始累积下一个 250ms 窗口（必须在上面取值之后）
+   diagResetWindow();
+--- before/software/firmware/src/remote/manual_pitch.h
++++ after/software/firmware/src/remote/manual_pitch.h
+@@ -1,180 +1,21 @@
+ #pragma once
+-// ============================================================
+-// remote/manual_pitch.{h,cpp} — 手动俯仰角目标（^ 通路的前后分量）
+-// （ManualPitchControl 原样搬自 src/manual_motion.h，parseManualMotion 同）
+-// ============================================================
+ #include <Arduino.h>
+-#include <cstdlib>
+ #include <cmath>
+-
+-#include "core/cfg.h"
+-#include "core/state.h"
+-#include "core/util.h"
+ #include "remote/manual_turn.h"
+-
+-
+-// ============================================================
+-// ManualPitchControl — ^ 手动通路的前后分量：把"固定相对倾角"做成连续角度/角速率轨迹。
+-// 作用：把一条 ^ turnHz,pitchDeg 命令（pitchDeg ∈ [-2°, +2°]）平滑成 planned/applied 倾角轨迹，
+-//   并用 normalAuthority() 给外环一个 0→1 的释放斜坡，避免手动通路与速度环交接时目标角跳变。
+-// 单位：角度 deg、角速度 deg/s、角加速度 deg/s²、时间 ms/s。
+-// 调用者/频率：update() 由 remote::tick() 在 loop 400Hz 调用；command() 由 panel/cmd.cpp 收到 ^ 时调用（人工级）；
+-//   normalAuthority()/busy() 由 remote::normalAuthority()/isActive() 与 main 每次 400Hz 读取。
+-// 边界：角度硬限 ±2°；命令 350ms 超时自动回 0；|pitch-平衡点| ≥10° 直接 clear() 并闩锁 needsZero；
+-//   NaN/Inf/非正 dt 一律 clear() 并返回 0（见 update()）。
+-// 轨迹形状：MOVE 段用三次 smoothstep（起止速率=0），中途改目标先 BRAKE（按 4°/s² 减速到 0）再重新 MOVE，
+-//   所以任何时刻加速度有界、角度/速率连续；释放（^ 命令消失）时 applied 不会突变。
+-// ============================================================
+-// Fixed relative pitch with continuous angle/rate transitions, including release mid-ramp.
+ struct ManualPitchControl {
+-    // phase：轨迹状态机。IDLE=静止/已到位；MOVE=沿 smoothstep 从 start 到 planned；
+-    // BRAKE=改目标或释放时先按 maxAcceleration 把当前 rate 刹到 0（含 elapsed/duration 计时）。
+-    enum Phase {IDLE=0, MOVE=1, BRAKE=2};
+-    // maxAngle=2.0：手动倾角硬上限（deg）。^ 的 forward 参数被钳在 ±2°；
+-    // motion_drive 再把它归一化成速度档位：planned/maxAngle ∈ [-1,+1] × 满档速度 5 count/50ms。
+-    // 2° 是历史实测值：旧做法直接写 2° 死倾角，现做法它只当"档位刻度"，真正倾角由速度环生成。
+-    static constexpr float maxAngle=2.0f;
+-    // maxRate=2.0 deg/s：轨迹最大角速率。smoothstep 的 duration 下界取 1.5|delta|/maxRate，
+-    // 即 |delta|=2° → 至少 1.5 s、|delta|=4°（-2°→+2°）→ 至少 3 s，保证不出现阶跃。
+-    static constexpr float maxRate=2.0f;       // deg/s
+-    // maxAcceleration=4.0 deg/s²：轨迹最大角加速度。smoothstep 的 duration 下界取
+-    // sqrt(6|delta|/maxAcceleration)（三次曲线两端 |a|=6|delta|/duration²）；BRAKE 段也用它减速。
+-    static constexpr float maxAcceleration=4.0f; // deg/s^2
+-    // requested：最新一条 ^ 命令要求的目标倾角（deg，±2°）；command() 写入，update() 消费。
+-    // applied：当前实际输出倾角（deg，±2°）；每拍 update() 后由轨迹重新赋值，读方（遥测/运动环）只看它。
+-    // rate：当前角速率（deg/s，±maxRate 量级）；由 MOVE/BRAKE 段解析式给出，用于判断是否需要先刹车。
+-    // 更新频率：400Hz（applied/rate）；requested 只在收到命令时变。
+-    float requested=0,applied=0,rate=0;
+-    // receivedMs：最后一条有效 ^ 命令的 millis() 时间戳（ms）。busy()/update() 用它判 350ms 超时；
+-    // 超时后 requested=0 → 轨迹平滑回 0（不是硬切）。
+-    uint32_t receivedMs=0;
+-    // needsZero：安全闩锁（bool）。clear() 置 true；此状态下 command() 会忽略一切非 0 命令，
+-    // 直到收到一条 0 命令才解锁。用途：故障/倒地/大角度退出后，必须先明确"回零"才允许再次给倾角。
+-    bool needsZero=false;
+-    // phase：见 Phase 枚举（IDLE/MOVE/BRAKE），只在 beginMove()/update() 内迁移。
+-    int phase=IDLE;
+-    // planned：当前轨迹目标倾角（deg，±2°）= requested 的钳位副本；elapsed：当前段已走时间（s）；
+-    // duration：当前段总时长（s，由 beginMove() 按 maxRate/maxAcceleration 解析计算）；
+-    // start：当前段起始倾角（deg）；delta = planned − start（deg）；brakeRate：进入 BRAKE 时的角速率（deg/s）；
+-    // resumeTime：释放斜坡计时（0..1 s），normalAuthority() 对它做 smoothstep → 0→1 权限，1 s 内恢复满权。
+-    float planned=0,elapsed=0,duration=0,start=0,delta=0,brakeRate=0,resumeTime=1;
+-    // clear — 作用：故障/大角度退出时把轨迹与命令全部清零并闩锁。
+-    // 参数：无。返回：无。调用：手动通路故障路径、update() 的 |角度误差|≥10° 保护、remote::resetFault()。
+-    // 边界：置 needsZero=true 并 resumeTime=0（权限从 0 重新爬升）；applied/requested/rate/planned 全为 0。
+-    void clear(){requested=applied=rate=planned=0;phase=IDLE;elapsed=duration=0;resumeTime=0;needsZero=true;}
+-    // seed — 作用：进入手动通路时用"当前已输出的外环倾角"做初值，避免入口处目标角跳变。
+-    // 参数 offset：当前速度环已输出的倾角修正（deg，一般 |offset|≤N≈0.8°）。返回：无。
+-    // 调用：panel/cmd.cpp 收到 ^ 且 manualForward 空闲时（人工级，低频）。边界：NaN→0；钳到 ±maxAngle。
+-    void seed(float offset){
+-#if CONTROL_SCHEME == 1
+-        return;  // scheme 1 直出电机命令：^ 手动俯仰不参与，不写轨迹状态（避免 busy 假占用）
+-#endif
+-        applied=ManualTurnControl::clamp(offset,-maxAngle,maxAngle);rate=0;
+-        planned=applied;phase=IDLE;elapsed=duration=0;resumeTime=0;
+-    }
+-    // command — 作用：登记一条新的 ^ 目标倾角（人工命令入口）。
+-    // 参数 angle：目标倾角（deg，±2°，超出钳位）；now：millis() 时间戳（ms）。返回：无。
+-    // 调用：panel/cmd.cpp 解析 ^ 后，两侧轴各自调用（人工级）。
+-    // 边界：angle==0 先解锁 needsZero 再 return（只解锁不登记，保持 requested=0）；needsZero 时忽略非 0 命令；
+-    //   NaN/Inf → requested=0。
+-    void command(float angle,uint32_t now){
+-#if CONTROL_SCHEME == 1
+-        return;  // scheme 1 直出电机命令：^ 手动俯仰明确拒绝（无轨迹/无倾角目标），不做"看起来有效"
+-#endif
+-        if(angle==0)needsZero=false;
+-        if(needsZero)return;
+-        requested=std::isfinite(angle) ? ManualTurnControl::clamp(angle,-maxAngle,maxAngle) : 0;
+-        receivedMs=now;
+-    }
+-    // busy — 作用：判断手动俯仰是否仍在"占用"（有新鲜命令、正在走轨迹、或还有残余倾角）。
+-    // 参数 now：millis()。返回：bool（true=占用）。调用：remote::isActive()、cmd 的 ^ 前置检查、500ms 级状态查询。
+-    // 边界：350ms 内且 requested≠0 算占用；phase≠IDLE 算占用；|applied|>1e-6 算占用（释放段仍占）。
+-    bool busy(uint32_t now)const{
+-        return (requested!=0 && uint32_t(now-receivedMs)<=350) || phase!=IDLE || std::fabs(applied)>.000001f;
+-    }
+-    // normalAuthority — 作用：把"释放斜坡"变成 0..1 的外环权限（三次 smoothstep）。
+-    // 参数/返回：无参，返回 0..1（1=手动通路完全退出、速度环可满权）。
+-    // 调用：main 每 400Hz 传给 control::updateAuthority()（remote::normalAuthority() 包装）。
+-    // 边界：busy 时 resumeTime=0 → 权限 0；释放后 resumeTime 以 1/s 爬升，1 s 到 1。
+-    float normalAuthority()const{
+-        float u=ManualTurnControl::clamp(resumeTime,0,1);
+-        return u*u*(3-2*u);
+-    }
+-    // beginMove — 作用：从当前 applied 出发规划一段新的 smoothstep（MOVE）到 planned。
+-    // 参数/返回：无；只改内部状态。调用：update() 内（改目标且当前无速率时）。
+-    // 边界：|delta|≈0 直接到位、phase=IDLE；否则 duration = max(1.5|delta|/maxRate, sqrt(6|delta|/maxAcceleration))。
+-    void beginMove(){
+-        start=applied;delta=planned-start;elapsed=0;
+-        if(std::fabs(delta)<.000001f){applied=planned;rate=0;phase=IDLE;return;}
+-        // Cubic smoothstep starts/ends with zero rate. These bounds hold analytically.
+-        duration=std::fmax(1.5f*std::fabs(delta)/maxRate,std::sqrt(6*std::fabs(delta)/maxAcceleration));
+-        phase=MOVE;
+-    }
+-    // update — 作用：400Hz 轨迹推进；每拍最多串行处理 3 个状态段（BRAKE→MOVE）保证不超时。
+-    // 参数：now=millis()；dt=控制周期 s（400Hz 时 0.0025）；angleError=pitch−平衡点（deg，供保护用）。
+-    // 返回：无（结果写 applied/rate/phase）。调用：remote::tick() → 本函数，loop 每 400Hz 一次。
+-    // 边界：350ms 无新命令 → requested=0；非有限值或 |angleError|≥10° → clear() 并 return（保护：
+-    //   车已经明显偏离平衡点时不再叠加倾角命令）；结束位置硬钳 ±maxAngle。
+-    void update(uint32_t now,float dt,float angleError){
+-        if(uint32_t(now-receivedMs)>350)requested=0;
+-        // 保护：角度误差 ≥10°（deg）说明车已经要倒/被拿起来，手动倾角会雪上加霜 → 立即清零并闩锁 needsZero。
+-        // 10° 是经验门限，远大于正常平衡误差（±1° 量级），不会误伤正常 ^ 操作。
+-        if(!std::isfinite(angleError)||!std::isfinite(dt)||dt<=0||std::fabs(angleError)>=10){clear();return;}
+-        // 目标变化时重新规划：若当前还在走（rate≠0），先插一段 BRAKE 把速率刹到 0，再 beginMove()，
+-        // 保证轨迹速度连续（不会在 MOVE 中途直接瞬移目标）。
+-        if(requested!=planned){
+-            planned=requested;
+-            if(phase!=BRAKE){
+-                if(std::fabs(rate)>.000001f){
+-                    start=applied;brakeRate=rate;elapsed=0;duration=std::fabs(rate)/maxAcceleration;phase=BRAKE;
+-                }else beginMove();
+-            }
+-        }
+-        float left=dt;
+-        // 每拍最多推进 3 个状态段：BRAKE 结束后可能立刻接 MOVE，剩 dt 要接着算；
+-        // 限制 3 次是为了防异常参数下死循环（实际最多 BRAKE+MOVE 两段）。
+-        for(int transition=0;transition<3 && left>0 && phase!=IDLE;transition++){
+-            float step=std::fmin(left,duration-elapsed);elapsed+=step;left-=step;
+-            // BRAKE 段：匀减速 applied = start + brakeRate·t − ½·sign·maxAcceleration·t²，
+-            // 时长 duration=|brakeRate|/maxAcceleration；速率归零后立即 beginMove() 接管。
+-            if(phase==BRAKE){
+-                float sign=brakeRate>0 ? 1.0f : -1.0f;
+-                applied=start+brakeRate*elapsed-.5f*sign*maxAcceleration*elapsed*elapsed;
+-                rate=brakeRate-sign*maxAcceleration*elapsed;
+-                if(elapsed>=duration){rate=0;beginMove();}
+-            }else{
+-                // MOVE 段：三次 smoothstep applied = start + delta·u²(3−2u)，u=elapsed/duration ∈[0,1]；
+-                // rate = delta·6u(1−u)/duration。两端 u=0/1 时 rate=0，所以角度与速率都连续。
+-                float u=ManualTurnControl::clamp(elapsed/duration,0,1);
+-                applied=start+delta*u*u*(3-2*u);
+-                rate=delta*6*u*(1-u)/duration;
+-                if(elapsed>=duration){applied=planned;rate=0;phase=IDLE;}
+-            }
+-        }
+-        // 结束位置硬钳 ±maxAngle（deg）：数值安全网，正常轨迹不会触发。
+-        applied=ManualTurnControl::clamp(applied,-maxAngle,maxAngle);
+-        // 释放斜坡：busy 时 resumeTime 归 0；空闲时 1/s 爬升到 1 → normalAuthority() 做 smoothstep。
+-        resumeTime=busy(now) ? 0 : std::fmin(1.0f,resumeTime+dt);
+-    }
++  static constexpr float maxAngle=2.0f; // historical packet scale; no longer a tilt setpoint
++  float requested=0,applied=0,planned=0,rate=0;
++  uint32_t receivedMs=0;
++  bool seen=false,needsZero=false;
++  int phase=0;
++  void clear(){requested=applied=planned=rate=0;seen=false;needsZero=false;phase=0;}
++  void seed(float){} // protocol adapter; no hidden control state
++  void command(float value,uint32_t now){
++    requested=std::isfinite(value)?ManualTurnControl::clamp(value,-maxAngle,maxAngle):0;
++    applied=planned=requested;receivedMs=now;seen=true;
++  }
++  bool busy(uint32_t now)const{return seen && (uint32_t)(now-receivedMs)<350 && requested!=0;}
++  float normalAuthority()const{return 1;}
++  void update(uint32_t now,float,float){if(!busy(now))requested=applied=planned=0;}
+ };
+-
+-// （注：下面两行 extern 声明内容完全相同，属重构时合并留下的重复声明；C++ 允许重复声明，保留原样。）
+-// 手动俯仰实例（定义在 remote/remote_control.cpp）
+-// manualForward：^ 手动俯仰通路唯一实例（定义在 remote/remote_control.cpp）。
+-// 含义：planned/applied 为倾角（deg，±2°）；写：panel/cmd.cpp 命令 + remote::tick() 每 400Hz 推轨迹；
+-// 读：motion_drive（planned 当速度档位）、remote::isActive()/normalAuthority()、遥测（1Hz D 帧）。
+ extern ManualPitchControl manualForward;
+-
+-// 手动俯仰实例（定义在 remote/remote_control.cpp）
+-extern ManualPitchControl manualForward;
+-
+-namespace remote {
+-
+-// remote::parseManualMotion — 作用：解析一条 ^ 命令的载荷 "turnHz,pitchDeg"（不是倾角本身）。
+-// 参数 value：逗号分隔字符串；turn/forward：输出引用（单位：STEP Hz 差模 / deg 档位）。
+-// 返回：bool（true=格式合法且两个数都有限；false=拒绝，调用方不得改动输出）。
+-// 调用：panel/cmd.cpp 的 ^ 与 @ 分支（人工命令，低频）。边界：见 .cpp 的逐行说明。
+-// 解析整帧再改两个轴：^ turnHz,pitchDegrees
+-bool parseManualMotion(const char * value, float & turn, float & forward);
+-
+-}  // namespace remote
+--- before/software/firmware/src/remote/position_jog.cpp
++++ after/software/firmware/src/remote/position_jog.cpp
+@@ -1,44 +1,17 @@
++// Existing encoder odometry and distance planner; one position reference, no second control loop.
+ #include "remote/position_jog.h"
+ #include "remote/remote_control.h"
+-
+-// vehiclePosition — 车体累计位移坐标（单位：平均编码器 count，10.8 counts = 1 mm，故 mm=count/10.8）。
+-// 写：positionHold()/captureCurrentPositionTarget()（400Hz/事件级，经 PositionOdometry）；倒地保护/开机时被清零。
+-// 读：positionJog、位置 P 外环、motion 位置计划、遥测（D 帧 pos/100）。更新频率：400Hz。
+-// 坐标零点 = 首次建立里程基准时（开机/跌倒恢复后）的位置，之后只累计相对位移。
+-// 车辆相对开机/重新站立位置的累计位移，单位为平均编码器count
+ float vehiclePosition = 0.0f;
+-
+-// positionZeroCount1/2 — 位置原点对应的两路编码器累计计数（count）。
+-// 写：main setup 与倒地保护分支快照；读：当前无读者（历史/诊断字段保留，不参与坐标计算）。
+-// 位置零点对应的两个编码器累计计数
+ int32_t positionZeroCount1 = 0;
+ int32_t positionZeroCount2 = 0;
+-
+-// targetVehiclePosition — 驻车目标位置（单位 count，与 vehiclePosition 同坐标）。
+-// 写：captureCurrentPositionTarget()/positionHold()/positionJogTick()；读：positionHold100() 算位置误差。
+-// 更新频率：400Hz（跟随）或事件级（capture）。
+-// （注：旧注释"目标位置固定为0，即尽量回到启动位置"与当前实现不符，以代码为准：
+-//   目标会被 capture 成"当前位置"（X 环启用/跌倒恢复/点动收尾），并随点动参考 reference 移动；
+-//   只有开机初始值才是 0。）
+-// 目标位置固定为0，即尽量回到启动位置
+ float targetVehiclePosition = 0.0f;
+ 
+ namespace remote {
+-
+-// ============================================================
+-// 100Hz 点动调度（原 updateOuterLoop 开头的 positionJog 分支）
+-// ============================================================
+-// positionJogTick — 100Hz 点动调度：推进状态机；点动进行中把 reference 当驻车目标，结束那一拍做收尾。
+-// 参数 jogPositionControl：输出标志（true=本拍 jog 位置控制接管，tick100 后续会据此清速度目标）。返回：无。
+-// 调用：remote::tick100() 每 100Hz。边界：点动结束但非 ARRIVED 时也会 capture（强制以当前位置停车）。
+ void positionJogTick(bool & jogPositionControl) {
+   jogPositionControl = false;
+-  // 只有 active 才推进；mode 由两路编码器信任门决定（0=双路平均、1/2=单路、3=都不信）。
+   if (positionJog.active) {
+     int mode = (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3));
+-    // 状态机推进：内部可能因 到位/超时/心跳丢失/通道变化/故障 自行 cancel（active 变 false）。
+     positionJog.update(vehiclePosition, vehicleSpeed, mode, millis(), .01f);
+-    // 完成仍保持原始终点；取消/故障则捕获当前位置，不能把未完成的终点当驻车点。
+     if (!positionJog.active) {
+       captureCurrentPositionTarget();
+       if (positionJog.reason == PositionJog::ARRIVED) {
+@@ -47,116 +20,33 @@
+         positionError = targetVehiclePosition - vehiclePosition;
+       }
+     } else {
+-      // 点动进行中：参考轨迹作为同一 cascade 位置环的目标，不另叠 jog 倾角环。
+       jogPositionControl = true;
+       targetVehiclePosition = positionJog.reference;
+       positionError = targetVehiclePosition - vehiclePosition;
+-      // 参考速度只作轨迹前馈，反馈仍由同一个位置/速度环完成。
+       positionSpeedTarget = targetForwardSpeed = -positionJog.referenceSpeed;
+     }
+   }
+ }
+-
+-// ============================================================
+-// 100Hz 位置 P 外环（原 updateOuterLoop 的 !jogPositionControl 段）
+-// ============================================================
+-// positionHold100 — 100Hz 位置 P 外环：非点动时把位置误差变成目标速度（count/50ms）。
+-// 启用条件：positionKp（面板 X）>1e-6，编译默认 0.02（实测安全值；旧值 5.0 会把静止漂移放大到 230counts/s）。
+-// 公式：speed = clamp(positionKp × 去死区误差, ±MAX_POSITION_RETURN_SPEED)；
+-//   0.02 (count/50ms)/count、Y=0.30 count/50ms ≈0.56mm/s、M=12 count ≈1.1mm。
+-// 边界：点动接管时整段跳过；positionHoldSuspended 时输出 0；速度输出再经 positionSpeedReference 限斜率。
+-void positionHold100(bool jogPositionControl) {
+-  // ⚠️ 与运动控制 v2 的分工（2026-11-20，谁负责什么）：
+-  //   位置控制已经上移到 control::outerLoop（位置斜坡 rampTargetCount + 位置环 X/Y/M）。
+-  //   remote 这一层只保留"点动调度 / 驻车目标快照"状态维护。v2 激活（X>0.0001）时必须
+-  //   禁用本驻车 hold：否则它会和 control 的位置环同时写 targetForwardSpeed，两套位置环打架。
+-  //   X=0（旧路径）时恢复本 hold，保证与 2026-11-20 之前的行为一致。
+-  bool positionHoldEnabled = (positionKp > 0.000001f) && !control::positionLoopActive();
+-  // 点动接管时整段不执行（避免两套位置控制同时改 targetForwardSpeed）。
+-  if (!jogPositionControl) {
+-    // 上升沿（X 由关到开）：以当前位置为目标（不然会把"开机以来的位移"当成误差去追，猛冲）。
+-    if (positionHoldEnabled && !positionHoldWasEnabled && !positionHoldSuspended) {
+-      captureCurrentPositionTarget();
+-      positionError = 0.0f;
+-    }
+-    // 记住本拍启用状态，供下一拍边沿检测；随后按启用/悬挂与否决定输出。
+-    positionHoldWasEnabled = positionHoldEnabled;
+-    if (positionHoldEnabled && !positionHoldSuspended) {
+-      // 死区：|误差|≤POSITION_DEADBAND_COUNT(M=12count≈1.1mm) 直接当 0；超出则先减去死区再算 P（避免死区边缘抖动）。
+-      float effectivePositionError = positionError;
+-      if (effectivePositionError > POSITION_DEADBAND_COUNT) effectivePositionError -= POSITION_DEADBAND_COUNT;
+-      else if (effectivePositionError < - POSITION_DEADBAND_COUNT) effectivePositionError += POSITION_DEADBAND_COUNT;
+-      else effectivePositionError = 0.0f;
+-      // P 环：目标速度 = positionKp × 去死区误差（count/50ms）；再钳 ±MAX_POSITION_RETURN_SPEED(Y=0.30)。
+-      positionSpeedTarget = positionKp * effectivePositionError;
+-      if (positionSpeedTarget > MAX_POSITION_RETURN_SPEED) positionSpeedTarget = MAX_POSITION_RETURN_SPEED;
+-      else if (positionSpeedTarget < - MAX_POSITION_RETURN_SPEED) positionSpeedTarget = - MAX_POSITION_RETURN_SPEED;
+-      targetForwardSpeed = positionSpeedTarget;
+-    } else {
+-      // 位置环关闭/悬挂：速度目标清零（不参与速度环）。
+-      positionSpeedTarget = 0.0f;
+-      targetForwardSpeed = 0.0f;
+-    }
+-  }  // !jogPositionControl
+-}
+-
+-// ============================================================
+-// 位置快速拉回（原 updatePositionHold）
+-//
+-// 400Hz直接读取编码器累计位置。
+-// 不经过50ms速度窗口，所以只要编码器出现少量位移就开始反向拉回。
+-// ============================================================
+-// positionHold — 400Hz 位置里程 + 驻车目标维护（原 updatePositionHold）。
+-// 每拍原子读两路编码器 → 更新 vehiclePosition；再处理点动故障、编码器通道变化、手动通路悬挂、恢复时的目标重建。
+-// 不经过 50ms 速度窗口：编码器只要有少量位移就更新位置（位置环比速度环更早发现漂移）。
+-// 调用：main loop 远控 400Hz 段，必须在 100Hz 外环之前（外环要用最新位置）。
+ void positionHold() {
+   int32_t a, b;
+-  // 临界区快照两路计数（32 位、ISR 写），保证同一时刻采样；随后按信任模式算里程。
+   noInterrupts();
+   a = encoder1Count;
+   b = encoder2Count;
+   interrupts();
+   int mode = (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3));
+   vehiclePosition = positionOdom.update(a, b, mode);
+-  // 点动安全门：倾角误差 >5° 或速度环关闭（|K|<1e-6）→ 以 FAULT 停止点动（车没立稳就不该继续走位）。
+   if (positionJog.active && (fabsf(pitch - balanceAngleOffset) > 5 || fabsf(speedKp) < .000001f || !control::positionLoopActive())) {
+     stopPositionJog(PositionJog::FAULT);
+     return;
+   }
+-  // 编码器可信通道在点动中变化：坐标可能跳变，立即以 SOURCE_CHANGED 停止。
+   if (positionJog.active && mode != positionJog.source) {
+     stopPositionJog(PositionJog::SOURCE_CHANGED);
+     return;
+   }
+-  // Follow actual position throughout manual tilt, return-to-O and speed-loop handoff.
+-  // The parking loop must not accumulate an error against a stale pre-motion target.
+-  // followPosition：手动 ^ 正在动作（isActive）或释放斜坡未满（normalAuthority<1）时，驻车目标跟随实际位置，
+-  // 不累计位置误差——否则手动走过的距离会在松手瞬间被驻车环当成"要拉回"而猛拽。
+-  bool followPosition = isActive() || manualForward.normalAuthority() < 1.0f;
+-  // resume：悬挂刚结束（本拍不再跟随）→ 需要以当前位置重建目标，避免用悬挂前的旧目标。
+-  bool resume = positionHoldSuspended && !followPosition;
+-  positionHoldSuspended = followPosition;
+-  // 悬挂期间：若有点动先停掉（STOP）；目标=实际、速度参考/误差清零，然后直接返回（本拍不做位置闭环）。
+-  if (followPosition) {
+-    if (positionJog.active) stopPositionJog(PositionJog::STOP);
+-    targetVehiclePosition = vehiclePosition;
+-    positionSpeedReference.reset();
+-    positionError = positionSpeedTarget = targetForwardSpeed = 0;
+-    return;
+-  }
+-  // 恢复驻车：若刚结束悬挂且没有点动，则以当前位置为新目标（无扰接管）。
+-  if (resume && !positionJog.active) targetVehiclePosition = vehiclePosition;
+-  // 点动中：驻车目标跟随参考轨迹（reference），供 jog 倾角环/位置误差使用。
++  positionHoldSuspended=false;
+   if (positionJog.active) targetVehiclePosition = positionJog.reference;
+-  // 位置误差 = 目标 − 实际（count）；100Hz 位置 P 外环（positionHold100）消费它。
+   positionError = targetVehiclePosition - vehiclePosition;
+ }
+-
+-// 把当前位置设为新的驻车位置。用于启用位置环、跌倒恢复和面板手动重设。
+-// captureCurrentPositionTarget — 把当前位置锁定为新的驻车目标（无扰接管）。
+-// 调用：启用位置环（X 0→非0）、跌倒恢复、点动收尾、面板 C 命令（事件级）。
+-// 边界：先停点动；只重置目标/误差/速度参考，不改编码器计数与里程坐标（vehiclePosition 连续）。
+ void captureCurrentPositionTarget() {
+   if (positionJog.active) positionJog.cancel(PositionJog::STOP);
+   int32_t a, b;
+@@ -166,24 +56,14 @@
+   interrupts();
+   int mode = (encoder1Trusted && encoder2Trusted) ? 0: (encoder1Trusted ? 1: (encoder2Trusted ? 2: 3));
+   vehiclePosition = positionOdom.update(a, b, mode);
+-  // Capturing a parking target never rewrites encoder counters or the odometry coordinate.
+   targetVehiclePosition = vehiclePosition;
+   rampTargetCount = vehiclePosition; // 同步串级位置参考；捕获只在事件发生时执行。
+   positionError = positionSpeedTarget = 0;
+-  // 无扰接管：把"当前实际下发速度参考"直接当目标，并把速度环的微分历史也对齐，
+-  // 这样速度 PI 不会因为参考突变而猛冲（speedIntegral 清零、speedErrorPrev 置为当前误差）。
+-  targetForwardSpeed = positionSpeedReference.applied;
++  targetForwardSpeed = 0;
+   speedIntegral = 0;
+-  // 2026-11-27 符号修正：速度环里 speedError = velCmd - vehicleSpeedFiltered，而
+-  // vehicleSpeedFiltered 用的是 -vehicleSpeed（legacy 速度为"后退为正"，见 cascade.cpp）。
+-  // 原来这里用 vehicleSpeed（legacy 符号）算 speedErrorPrev，E(speedKd)≠0 时首拍 D 项符号会反。
+-  // 当前 E=0 无实际影响（改的是潜在 bug，不改变现网行为）。
+   speedErrorPrev = targetForwardSpeed - (- vehicleSpeed);
+   speedErrorDotFilt = 0;
+ }
+-
+-// stopPositionJog — 按原因停止点动并立即以当前位置收尾（= cancel + capture）。
+-// 参数 reason：PositionJog::Reason（STOP/FAULT/STOP 等）。返回：无。调用：故障/转向/新命令/上层接管（事件级）。
+ void stopPositionJog(int reason) {
+   positionJog.cancel(reason);
+   captureCurrentPositionTarget();
+--- before/software/firmware/src/remote/position_jog.h
++++ after/software/firmware/src/remote/position_jog.h
+@@ -1,8 +1,5 @@
++// Encoder positions in counts (10.8/mm); planner velocities in count/50ms.
+ #pragma once
+-// ============================================================
+-// remote/position_jog.{h,cpp} — 位置点动 / 位置保持 / 位置 P 外环
+-// 结构体原样搬自 src/position_jog.h；调度与保持函数搬自 main.cpp。
+-// ============================================================
+ #include <Arduino.h>
+ #include <cmath>
+ #include <cstdlib>
+@@ -12,160 +9,34 @@
+ #include "core/state.h"
+ #include "core/util.h"
+ #include "remote/manual_turn.h"
+-
+-
+-// ============================================================
+-// PositionOdometry — 位置里程：把编码器累计计数换算成"车体位移坐标"（平均编码器 count）。
+-// 单位：position 为编码器 count；外部换算 10.8 counts = 1 mm（相机对表），故 mm = count/10.8。
+-//   1 count/50ms 速度 = 20 counts/s ≈ 1.85 mm/s。
+-// 调用：positionHold()/captureCurrentPositionTarget()（400Hz 与事件级）读编码器后调用 update()。
+-// 为什么不用位置 = count − zero：编码器可能丢脉冲/只信单路，这里按"可信通道"选测速方案并做回绕处理。
+-// ============================================================
+ struct PositionOdometry {
+-    // last1/last2：上一次读到的两路编码器累计计数（count，int32，可回绕）。每次 update() 末更新。
+     int32_t last1=0,last2=0;
+-    // position：累计位移（count，带符号；符号由采样模式与电机方向共同决定，向前为正）。
+-    // 读者：positionHold/positionJogTick/遥测（D 帧 ×100 上报）。更新：每次 update()。
+     float position=0;
+-    // initialized：是否已建立基准。首次 update() 只 reset 并返回 0，避免把开机前计数差算成位移。
+     bool initialized=false;
+-    // reset — 作用：用给定两路计数重建基准并把 position 归零。
+-    // 参数 a/b：encoder1/2 当前计数（count）。返回：无。调用：首次 update()、故障重建（事件级）。
+     void reset(int32_t a,int32_t b){last1=a;last2=b;position=0;initialized=true;}
+-    // update — 作用：读两路计数，算增量并累计位置。
+-    // 参数 a/b：encoder1/2 累计计数（count）；mode：可信通道 0=两路平均、1=仅1路、2=仅2路、3=都不信（保持不动）。
+-    // 返回：position（count）。调用：positionHold() 每 400Hz、captureCurrentPositionTarget() 事件级。
+-    // 边界：未初始化首调用只建基准返回 0；计数回绕由无符号差自动处理；mode=3 时位置冻结。
+     float update(int32_t a,int32_t b,int mode){
+         if(!initialized){reset(a,b);return position;}
+-        // 无符号回绕写法：编码器计数是 int32 环，直接相减在回绕瞬间会得到巨大跳变；
+-        // (uint32_t)差再转回 int32 得到"真实增量"（±2^31 内正确）。
+-        // Unsigned subtraction handles encoder counter rollover.
+         float d1=(int32_t)((uint32_t)a-(uint32_t)last1);
+         float d2=(int32_t)((uint32_t)b-(uint32_t)last2);
+         last1=a;last2=b;
+-        // 位置累加方向：position -= 增量，即编码器计数增加的方向对应车体后退（由电机/编码器装配方向决定）。
+-        // mode 0：两路平均（都可信，降噪）；1/2：只用可信那一路（另一路接线故障）；3：都不信→增量为 0（位置冻结）。
+-        // 注意：单路模式不补偿两轮差速，转弯时会有少量位置偏差——这是可靠优先的取舍。
+         position -= mode==0 ? .5f*(d1+d2) : (mode==1 ? d1 : (mode==2 ? d2 : 0));
+         return position;
+     }
+ };
+-// PositionSpeedReference — 速度参考的斜率限制器：jog/驻车/速度环交接时速度请求不能阶跃。
+-// 单位：target/applied 均为 count/50ms；限斜率 3.0 (count/50ms)/s。
+-// 调用：remote::tick100() 每 100Hz（位置 P 外环之后）。
+-// Shared by jog and parking: changes of control mode cannot step the speed request.
+-struct PositionSpeedReference {
+-    // applied：当前实际下发的速度参考（count/50ms，±? 由上游位置环限幅决定，斜率另限 3.0/s）。
+-    // 写：update() 每 100Hz；读：captureCurrentPositionTarget()/tick100()/遥测。
+-    float applied=0;
+-    // reset — 作用：清速度参考。调用：停车/进入手动跟随/故障（事件级）。
+-    void reset(){applied=0;}
+-    // update — 作用：限斜率逼近 target，返回 applied。
+-    // 参数 target：目标速度（count/50ms）；dt：周期 s（100Hz→0.01）。返回：applied（count/50ms）。
+-    // 调用：remote::tick100() 每 100Hz。边界：非有限/dt≤0 → 原值返回；每拍最多变 3.0×dt。
+-    float update(float target,float dt){
+-        if(!std::isfinite(target)||!std::isfinite(dt)||dt<=0)return applied;
+-        applied += ManualTurnControl::clamp(target-applied,-3.0f*dt,3.0f*dt);
+-        return applied;
+-    }
+-};
+-// PositionLeanControl — 位置点动专用的"位置误差→倾角"P 环（独立于速度环的 jog 倾角）。
+-// 单位：error 为 count，kp 为 deg per count，输出 applied/limit 为 deg。
+-// 公式：requested = direction×kp×error（钳 ±limit），再按斜率逼近 applied（建立段 0.10 deg/s，释放段 0.30 deg/s）。
+-// 调用：remote::tick100() 每 100Hz（jog 期间），结果经 remote::jogLeanOffset() 进 control::outerLoop/权限。
+-// 默认：kp=0.005（deg/count）、limit=0.30（deg）；面板 X/Y 是位置环参数，jog 的 kp/limit 用 `! kp,limit` 配。
+-// ============================================================
+-// Independent position-P angle; speed feedback keeps the existing damping gain.
+-struct PositionLeanControl {
+-    // kp：位置误差→倾角增益（deg per count），默认 0.005，合法范围 [0, 0.02]（validConfig）；
+-    //   例：位置误差 10 count（≈0.93mm）→ 0.05° 倾角。limit：jog 倾角上限（deg），默认 0.30，范围 [0.05, 0.50]。
+-    // requested：本拍期望倾角（deg，±limit）；applied：实际输出（deg，按斜率逼近）。
+-    // 更新频率：100Hz；写：本类 update()；读：telemetry D 帧、remote::jogLeanOffset()。
+-    float kp=.005f,limit=.30f,requested=0,applied=0;
+-    // validConfig — 作用：校验 `! kp,limit` 命令配置是否在安全范围。
+-    // 参数 p：kp（deg/count，[0,0.02]）；cap：limit（deg，[0.05,0.50]）。返回：bool。
+-    // 边界：p=0 合法（等于关闭 jog 倾角，只靠速度环）；cap 下限 0.05 防止小到推不动。
+-    static bool validConfig(float p,float cap){
+-        return std::isfinite(p)&&std::isfinite(cap)&&p>=0&&p<=.02f&&cap>=.05f&&cap<=.50f;
+-    }
+-    // busy — 作用：是否还有残余 jog 倾角（释放段仍算占用）。返回 bool；调用：tick100() 判定 jogAngleControl。
+-    bool busy()const{return std::fabs(applied)>.00001f;}
+-    // reset — 作用：清零 jog 倾角。调用：remote::resetLean()（速度环关闭）、resetFault()。
+-    void reset(){requested=applied=0;}
+-    // update — 作用：位置误差→jog 倾角，含符号、限幅与建立/释放斜率。
+-    // 参数：error 位置误差（count）；moving 是否在点动；dt s（100Hz→0.01）；direction 方向符号（±1，来自 speedLoopDirection×speedKp）。
+-    // 返回：无（写 applied）。调用：remote::tick100() 每 100Hz。
+-    // 边界：非有限或 dt≤0 → reset()；不 moving 时 requested=0 并按 0.30deg/s 释放到 0。
+-    void update(float error,bool moving,float dt,float direction){
+-        if(!std::isfinite(error)||!std::isfinite(dt)||dt<=0||!std::isfinite(direction)){reset();return;}
+-        // 方向：direction 把"位置误差方向"映射成"该往哪边倾"，与速度环极性保持一致（否则点动会反向跑）。
+-        // 误差乘 kp 得倾角（deg），钳到 ±limit（默认 0.30°）。
+-        requested=moving ? ManualTurnControl::clamp(direction*kp*error,-limit,limit) : 0;
+-        // 建立段（同向且绝对值在增大）用慢斜率 0.10 deg/s（起步柔和、防过冲）；其余情况用 0.30 deg/s（可快速回中）。
+-        bool building=moving && requested*applied>=0 && std::fabs(requested)>std::fabs(applied);
+-        float rate=building ? .10f : .30f;
+-        // 斜率限制：每拍最多 rate×dt，避免倾角阶跃；不 moving 时最终会平滑到 0。
+-        applied += ManualTurnControl::clamp(requested-applied,-rate*dt,rate*dt);
+-        if(!moving && std::fabs(applied)<.00001f)applied=0;
+-    }
+-};
+-// JogArrivalWindow — 点动到位判定窗口（1 s 统计窗，连续 2 个好窗确认）。
+-// 只做"到位统计"，不用它的滤波值参与控制（位置/速度仍用实时量）。
+-// 单位：goal/reference/position/first/low/high/center/error 为 count；referenceSpeed 为 count/50ms；speed 为 count/50ms。
+-// 调用：PositionJog::update() 每 100Hz 喂数据；positionJogTick() 读 center 作为新驻车目标。
+-// ============================================================
+-// Arrival statistics do not filter the position/speed signals used for control.
+-// ------------------------------------------------------------
+-// 到位判据常量（2026-11-27 用烧录后实测定距版 CSV 回放重定，单位 count；10.8 count = 1 mm）
+-//   数据：recordings/ble_tune_log_20261127_142001_280_p31144.csv + .fast.csv（293 s）
+-//   实测：静置（jog=0、pitch p2p<2°）10 s 窗位置峰峰值中位 167 count（15.5 mm）、约 0.45 Hz；
+-//         1 s 窗内均值误差 |err| 中位 27 count、窗内净位移中位 18 count。
+-//   旧判据（|err|≤5、净位移≤10、p2p≤60）三项都紧于实测：
+-//     用真实 4 Hz 位置序列回放，8 个真实静置段里 7 段**永不成立**；当天 10 次点动
+-//     jogArrivalWindows 恒为 0（8 次死于 LINK_LOST、1 次 12 s TIMEOUT、1 次人为 STOP）。
+-//   新判据目标（同一回放）：7/8 段在 6~11 s 内成立；语义是"**平均位置**停在目标 ±2.3 mm 内",
+-//   不是"零摆动到位"，也不代表毫米级定位精度——单窗合格率约 31%，靠 2 个连续窗确认。
+-//   要真正收紧摆动必须改内环（P/D/速度环/机械），不能靠这条判据。
+-// ------------------------------------------------------------
+-// 心跳超时（2026-11-27）：面板心跳由 Qt 100 ms QTimer 发出，且与所有命令共用同一个 BLE 发送锁。
+-//   实测（同一份 293 s CSV）：10 次定距点动里 8 次在 4~8 s 被 LINK_LOST 取消，而同期 4 Hz 遥测
+-//   **零中断**（帧间隔>0.6 s 的次数 = 0）⇒ 链路没掉，是面板发送侧出现停顿（写响应等待/事件循环抖动）。
+-//   由 500 ms 放宽到 1000 ms 只吸收 ≤1 s 的抖动，**不解决更长停顿**；真正根治要在面板 BLE 发送层
+-//   加超时（BleClient 按用户要求不改，需另行批准）。松开/无心跳时车仍受 12 s 总时长与目标位置约束。
+-// 单次点动总时长上限（2026-11-27：12 s → 15 s）。用真实 4 Hz 位置序列回放，新到位判据在
+-//   7/8 个真实静置段需 6~11 s 才成立（旧判据永不成立）；12 s 只剩 1 s 余量，故放宽到 15 s。
+-//   行程仍受 goal（±200 count）与参考领先约束限制，不会因放宽超时多走远。
+ struct JogArrivalWindow {
+-    // 到位阈值（单位 count，实测依据见上方注释块）：25 count≈2.3 mm；旧值 5≈0.46 mm 永不成立
+     static constexpr float JOG_ARRIVAL_MEAN_ERR_COUNT = 25.0f;
+     static constexpr float JOG_ARRIVAL_NET_COUNT = 25.0f;
+     static constexpr float JOG_ARRIVAL_P2P_COUNT = 240.0f;
+-    // elapsed：当前统计窗已累计时间（s，满 1s 结算）；sumPosition/sumSpeed：窗内积分（用于算均值）；
+-    // first：窗起点位置（count）；low/high：窗内位置极值（count）；center：窗平均位置（count）；
+-    // error = goal − center（count）；goodWindows：连续合格窗计数（≥2 判定到位）。
+     float elapsed=0,sumPosition=0,sumSpeed=0,first=0,low=0,high=0,center=0,error=0;
+     int goodWindows=0;
+-    // reset — 作用：清窗口统计，用给定位置初始化极值。参数 position：当前位置（count）。
+-    // 调用：start() 起点、参考还在动时中止窗口、到达后不再统计。
+     void reset(float position=0){elapsed=sumPosition=sumSpeed=0;first=low=high=center=position;error=0;goodWindows=0;}
+-    // update — 作用：累计 1 s 窗口，判定"是否已稳定停在目标附近"。
+-    // 参数：goal 目标位置（count）；reference 参考位置（count）；referenceSpeed 参考速度（count/50ms）；
+-    //   position 实测位置（count）；speed 实测速度（count/50ms）；dt s。返回：true=连续 2 个合格窗（到位）。
+-    // 调用：PositionJog::update() 每 100Hz。边界：参考还在移动（|goal−ref|>2 或 |refSpeed|>0.2）→ 清窗重来。
+     bool update(float goal,float reference,float referenceSpeed,float position,float speed,float dt){
+-        // 参考还没停稳就不计窗：参考本身在动时统计没有意义（判到位的前提是参考已到目标附近）。
+         if(std::fabs(goal-reference)>2 || std::fabs(referenceSpeed)>.2f){reset(position);return false;}
+         if(elapsed==0){first=low=high=position;}
+         low=std::fmin(low,position);high=std::fmax(high,position);
+         elapsed+=dt;sumPosition+=position*dt;sumSpeed+=speed*dt;
+         if(elapsed<.9999f)return false;
+         center=sumPosition/elapsed;error=goal-center;
+-        // 合格窗判据（单位：count / count/50ms）：
+-        //   |error|≤5 count（≈0.46mm）、窗均速 |v|≤1 count/50ms、窗内漂移 |pos−first|≤10 count、峰峰差 ≤240 count；
+-        //   连续 2 个窗合格才返回 true（≈2s 稳定驻留，压掉"路过目标点时恰好平均为零"的假到位）。
+-        // 到位用累计位置窗口的净位移，不用瞬时融合速度；平衡摆动不等于持续行走。
+-        // 峰峰值上界见上方 JOG_ARRIVAL_P2P_COUNT 的实测依据（旧值 60 使到位永不成立）。
+         bool good=std::fabs(error)<=JOG_ARRIVAL_MEAN_ERR_COUNT && std::fabs((position-first)*.05f/elapsed)<=1 &&
+             std::fabs(position-first)<=JOG_ARRIVAL_NET_COUNT && high-low<=JOG_ARRIVAL_P2P_COUNT;
+         goodWindows=good ? goodWindows+1 : 0;
+@@ -173,46 +44,17 @@
+         return goodWindows>=2;
+     }
+ };
+-// PositionJog — 位置点动状态机（~ / ^ 命令背后的位置闭环）。
+-// 流程：panel 收到 ~id,delta → start() 生成参考轨迹（goal=当前位置+delta，clamp ±200 count）；
+-//   100Hz update() 用"参考位置 + 参考速度"做点到点：接近目标自动减速，同时检查心跳/超时/编码器通道；
+-//   positionJogTick() 把 reference 作为 targetVehiclePosition 交给位置 P 外环，倾角由 jog/速度环执行；
+-//   到位（JogArrivalWindow 连续 2 窗合格）或异常 → cancel(reason)，由 captureCurrentPositionTarget() 收尾。
+-// 单位：位置/增量 count（10.8 counts = 1 mm，故 ±200 count ≈ ±18.5 mm）；速度 count/50ms。
+-// 频率：start/heartbeat 事件级（命令）；update 100Hz；状态被 tick400 位置保持每拍读取。
+-// 安全：心跳 JOG_HEARTBEAT_TIMEOUT_MS(1000ms) 丢失→LINK_LOST；总时长 JOG_TIMEOUT_MS(15s)→TIMEOUT；倾角>5° 或速度环关闭→FAULT；编码器通道变化→SOURCE_CHANGED。
+-// ============================================================
+ struct PositionJog {
+-    // 心跳/总时长超时（实测依据见上方注释块）：1000 ms 吸收≤1 s 面板抖动；15 s 覆盖 6~11 s 到位耗时
+     static constexpr uint32_t JOG_HEARTBEAT_TIMEOUT_MS = 1000;
+     static constexpr uint32_t JOG_TIMEOUT_MS = 15000;
+-    // Reason：结束原因。NONE=未结束；RUNNING=进行中；ARRIVED=到位；STOP=人为停止（新命令/转向/位置环接管）；
+-    //   LINK_LOST=1000ms 无心跳（见 JOG_HEARTBEAT_TIMEOUT_MS）；SOURCE_CHANGED=可信编码器通道变了；FAULT=倾角过大/速度环关闭/非有限值；
+-    //   TIMEOUT=总时长超 JOG_TIMEOUT_MS(15s)。写：start/cancel/update；读：panel `~` 回显、遥测 D 帧。
+     enum Reason {NONE=0,RUNNING=1,ARRIVED=2,STOP=3,LINK_LOST=4,SOURCE_CHANGED=5,FAULT=6,TIMEOUT=7};
+-    // active：是否正在点动（状态机主标志）；seen：是否收到过命令（用 sequence 判新旧）。
+     bool active=false,seen=false;
+-    // sequence：命令序号（uint32，单调递增，回绕安全）；started：本次点动开始时刻（ms）；
+-    // lastHeartbeat：最后心跳时刻（ms），`&id` 命令刷新。
+     uint32_t sequence=0,started=0,lastHeartbeat=0;
+-    // source：启动时的编码器可信模式（0/1/2/3，见 PositionOdometry::update）；运行中模式变了立刻取消（避免坐标跳变）。
+-    // reason：见 Reason。
+     int source=0,reason=NONE;
+-    // goal：目标位置（count，绝对坐标）；reference：参考位置（count，轨迹当前位置）；referenceSpeed：参考速度（count/50ms）；
+-    // speed：本功能恒 0（MOVE 用零速阻尼，不作速度指令）；settled：到位后驻留计时（count/ms 量纲，未使用于判据）。
+     float goal=0,reference=0,referenceSpeed=0,speed=0,settled=0;
+-    // arrival：到位统计窗口（1s 窗×2），到位判定只看它。
+     JogArrivalWindow arrival;
+-    // newer — 作用：判断来命令 id 是否比当前新（防止乱序/重发旧命令）。
+-    // 参数 id：命令序号。返回 bool（true=新）。边界：用 (int32_t)(id-sequence)>0 兼容回绕；首条命令直接接受。
+     bool newer(uint32_t id)const{return !seen || (int32_t)(id-sequence)>0;}
+-    // cancel — 作用：结束点动并记录原因。参数 why：Reason。返回：无。
+-    // 边界：只清运动状态（referenceSpeed/speed/settled=0），不动位置坐标/目标——收尾由调用方 capture。
+     void cancel(int why){active=false;referenceSpeed=speed=settled=0;reason=why;}
+-    // start — 作用：接受一条新的点动命令并生成参考轨迹。
+-    // 参数：id 命令序号；delta 位移增量（count，钳 ±200 ≈±18.5mm；0=停车命令）；position 当前位置（count）；
+-    //   mode 编码器可信模式；now millis()。返回：bool（true=已接受）。
+-    // 调用：panel/cmd.cpp 收到 ~id,delta 时（命令级）。边界：旧 id 拒绝；delta=0 立即 cancel(STOP) 并返回 true。
+     bool start(uint32_t id,float delta,float position,int mode,uint32_t now){
+ #if CONTROL_SCHEME == 1 && WSC_INTERNAL_VELOCITY_LOOP
+         return false;  // 原 WSC 内部速度模式不接外部位置环；混合模式可以使用。
+@@ -220,142 +62,58 @@
+         if(!newer(id))return false;
+         seen=true;sequence=id;
+         if(delta==0){cancel(STOP);return true;}
+-        // 改目标时不重置轨迹：若已在点动中（retarget），沿用当前 reference/referenceSpeed，从当前位置平滑改道，
+-        // 不把参考位置拽回实测位置（否则会突然减速/反向）。
+-        // Retarget from the existing trajectory, without resetting its position or velocity.
+         if(!active){reference=position;referenceSpeed=0;speed=0;}
+-        // goal = 当前位置 + 钳位后的增量（count）；随后记录通道/时刻、清到位窗口并置 RUNNING。
+         goal=position+ManualTurnControl::clamp(delta,-200,200);
+         source=mode;started=lastHeartbeat=now;
+         settled=0;arrival.reset(position);active=true;reason=RUNNING;
+         return true;
+     }
+-    // heartbeat — 作用：刷新心跳（`&id` 命令，上位机周期性发送以证明在线）。
+-    // 参数 id/now。边界：只接受与当前 sequence 相同的 id（旧心跳无效）。调用：panel/cmd.cpp，命令级（通常 ~2Hz）。
+     void heartbeat(uint32_t id,uint32_t now){if(active && id==sequence)lastHeartbeat=now;}
+-    // update — 作用：点动 100Hz 主循环：安全门 → 参考轨迹 → 到位判定。
+-    // 参数：position 实测位置（count）；measuredSpeed 融合速度（count/50ms）；mode 当前编码器可信模式；now millis()；dt s。
+-    // 返回：无（结果写 reference/referenceSpeed 与 reason；结束时 active=false）。
+-    // 调用：positionJogTick() 每 100Hz。边界：以下任一条件立即 cancel 并 return（见各行）。
+     void update(float position,float measuredSpeed,int mode,uint32_t now,float dt){
+         if(!active)return;
+         if(!std::isfinite(position)||!std::isfinite(measuredSpeed)||!std::isfinite(dt)||dt<=0){
+             cancel(FAULT);return;
+         }
+-        // 编码器可信通道在运行中变化（一路掉线/恢复）→ 位置坐标可能跳变，点动立即取消（SOURCE_CHANGED）。
+         if(mode!=source){cancel(SOURCE_CHANGED);return;}
+-        // 心跳丢失 > JOG_HEARTBEAT_TIMEOUT_MS → LINK_LOST（上位机死了/蓝牙断了：不能在无人监控下继续走）。
+         if(uint32_t(now-lastHeartbeat)>JOG_HEARTBEAT_TIMEOUT_MS){cancel(LINK_LOST);return;}
+-        // 单次点动总时长 > JOG_TIMEOUT_MS → TIMEOUT（防卡死/防误判目标永远到不了）。
+         if(uint32_t(now-started)>JOG_TIMEOUT_MS){cancel(TIMEOUT);return;}
+-        // remaining：剩余距离（count）；direction：该往哪个方向走（±1）。
+         float remaining=goal-reference;
+         float direction=remaining>=0 ? 1.0f : -1.0f;
+-        // count/50ms -> count/s uses factor 20. Slow the reference if feedback lags.
+-        // leadRoom："车还在参考后面多少"（count，钳到 ≥0）——用于接近目标时提前减速（借鉴前视刹车）。
+-        // 50 是最大前视余量（count ≈4.6mm）：参考领先实测 50 count 以上时不再额外限速。
+         float leadRoom=std::fmax(0.0f,50.0f-direction*(reference-position));
+-        // leadCap：由 leadRoom 生成的速度上限（count/50ms）：min(0.3·room, sqrt(0.3·room))。
+-        // room 大时线性项主导，room 小时平方根项更保守——两种形状在 room≈0.3 count 处切换（实测整定）。
+         float leadCap=std::fmin(.3f*leadRoom,std::sqrt(.3f*leadRoom));
+-        // wanted：期望参考速度 = direction × min(3.0, 0.08·|remaining|, leadCap)：
+-        //   0.08 count/50ms per count → 剩余 37.5 count 时到 3.0 上限；离目标越近越慢；leadCap 限制"追得太快"。
+         float wanted=direction*std::fmin(3.0f,std::fmin(.08f*std::fabs(remaining),leadCap));
+-        // 梯形积分：先保存旧参考速度 oldSpeed，再给 referenceSpeed 加斜率限幅后的增量。
+         float oldSpeed=referenceSpeed;
+         referenceSpeed += ManualTurnControl::clamp(wanted-referenceSpeed,-3.0f*dt,3.0f*dt);
+-        // reference += ½(v_旧+v_新)×20×dt：速度 count/50ms ×20 = count/s，×dt(s) = count，½(v旧+v新) 为梯形平均。
+         reference += .5f*(oldSpeed+referenceSpeed)*20.0f*dt;
+-        // speed 恒 0：本版点动只做"位置闭环 + 零速阻尼"，不走速度指令通路（MOVE=4/JOGANGLE=1 模式语义）。
+         speed=0; // MOVE=4/JOGANGLE=1 uses zero-speed damping, not a velocity command.
+-        // 到位判定：由 1s 统计窗 ×2 决定；返回 true 时 cancel(ARRIVED)，reason 供上层收尾。
+         if(arrival.update(goal,reference,referenceSpeed,position,measuredSpeed,dt))cancel(ARRIVED);
+     }
+ };
+-// parseJogId — 作用：解析 ~/& 命令开头的无符号十进制 id。
+-// 参数 text：输入串；id/rest：输出 id 与剩余串指针。返回 bool。
+-// 边界：非数字开头/errno=ERANGE/超过 UINT32_MAX 都拒绝；id=0 合法（序号从 0 起也可能是首条）。
+ inline bool parseJogId(const char* text,uint32_t& id,const char*& rest){
+     if(*text<'0'||*text>'9')return false;
+     errno=0;char* end=nullptr;unsigned long value=std::strtoul(text,&end,10);
+     if(end==text || errno==ERANGE || value>UINT32_MAX)return false;
+     id=(uint32_t)value;rest=end;return true;
+ }
+-// parseJogFrame — 作用：解析 ~id,delta 整帧（id 与位移一次解析）。
+-// 参数 text：载荷；id/delta：输出（delta 单位 count）。返回 bool。
+-// 边界：delta 必须 |delta|≤200 且（delta==0 或 |delta|≥5）；"1,2,3"/空/非有限全部拒绝。
+ inline bool parseJogFrame(const char* text,uint32_t& id,float& delta){
+     const char* rest=nullptr;if(!parseJogId(text,id,rest)||*rest!=',')return false;
+     const char* value=rest+1;char* end=nullptr;float v=std::strtof(value,&end);
+-    // 范围规则：0 表示停车；|delta|<5 count（≈0.46mm）视为无意义抖动直接拒绝；上限 ±200 count ≈ ±18.5mm。
+     if(end==value||*end!='\0'||!std::isfinite(v)||std::fabs(v)>200||(v!=0 && std::fabs(v)<5))return false;
+     delta=v;return true;
+ }
+-
+-// parseJogConfig — 作用：解析 `! kp,limit` 点动倾角配置。
+-// 参数 text：载荷；kp/limit：输出（deg/count、deg）。返回 bool；两个字段都合法才写回。
+-// 边界：范围由 PositionLeanControl::validConfig 校验（kp 0~0.02、limit 0.05~0.50）。
+-inline bool parseJogConfig(const char* text,float& kp,float& limit){
+-    char* end=nullptr;float p=std::strtof(text,&end);
+-    if(end==text||*end!=',')return false;
+-    const char* capText=end+1;float cap=std::strtof(capText,&end);
+-    if(end==capText||*end!='\0'||!PositionLeanControl::validConfig(p,cap))return false;
+-    kp=p;limit=cap;return true;
+-}
+-
+-// 位置/点动实例：定义在 remote/remote_control.cpp，此处 extern 供本模块与 panel/telemetry 读。
+-// 位置/点动实例（定义在 remote/remote_control.cpp）
+-// positionOdom：位置里程实例（position 单位 count）。写：positionHold/capture（400Hz/事件级）。
+-extern PositionOdometry positionOdom;
+-// positionJog：点动状态机实例。写：panel 命令/100Hz update；读：positionHold、panel 遥测与参数写盘前置检查。
+-extern PositionJog positionJog;
+-// positionSpeedReference：速度参考斜率器实例。applied 单位 count/50ms。写/读：tick100() 每 100Hz。
+-extern PositionSpeedReference positionSpeedReference;
+-// positionLean：jog 倾角 P 环实例。applied 单位 deg（±0.30）。写：tick100()；读：jogLeanOffset()/遥测。
+-extern PositionLeanControl positionLean;
+-// positionHoldWasEnabled：驻车位置环上一拍的启用状态（X>0 视为启用），用于"刚启用时重新 capture 目标"的边沿检测。
+-// 写：positionHold100()/复位清零处；读：positionHold100()。更新：每 100Hz。
+-extern bool positionHoldWasEnabled;
+-// positionHoldSuspended：驻车环是否被悬挂（手动 ^ 动作或权限释放期间不累计位置误差，防回位拉扯）。
+-// 写：positionHold() 每 400Hz；读：positionHold100()/cmd 的 X 参数/params 写盘检查。
+-extern bool positionHoldSuspended;
+-
+-// （注：下面第二组 extern 声明与上面 142–147 完全重复，属重构合并时的重复声明；C++ 允许，保留原样。）
+-// 位置/点动实例（定义在 remote/remote_control.cpp）
+ extern PositionOdometry positionOdom;
+ extern PositionJog positionJog;
+-extern PositionSpeedReference positionSpeedReference;
+-extern PositionLeanControl positionLean;
++extern bool positionHoldWasEnabled;
++extern bool positionHoldSuspended;
++extern PositionOdometry positionOdom;
++extern PositionJog positionJog;
+ extern bool positionHoldWasEnabled;
+ extern bool positionHoldSuspended;
+ 
+ namespace remote {
+-
+-// positionJogTick — 作用：100Hz 点动调度：推进状态机、把参考位置交给位置 P 外环。
+-// 参数 jogPositionControl：输出标志（true=本拍位置由点动参考驱动）。返回：无。
+-// 调用：remote::tick100() 每 100Hz，在运动驱动之前。边界：点动结束那一拍负责"收尾对齐目标"，见 .cpp。
+-// 100Hz 点动调度（原 updateOuterLoop 开头 positionJog 分支）
+ void positionJogTick(bool & jogPositionControl);
+-
+-// positionHold100 — 作用：100Hz 位置 P 外环（非点动时）：位置误差 → 目标速度（count/50ms）。
+-// 参数 jogPositionControl：true 时整段跳过（点动接管）。返回：无。
+-// 调用：remote::tick100() 每 100Hz。边界：X=positionKp≤1e-6 视为关闭；死区由 M 扣除；输出限幅 Y。
+-// 100Hz 位置 P 外环（原 updateOuterLoop 的 !jogPositionControl 段）
+-void positionHold100(bool jogPositionControl);
+-
+-// positionHold — 作用：400Hz 位置保持/里程维护（原 updatePositionHold）：读编码器 → 更新 vehiclePosition → 维护驻车目标。
+-// 参数：无。返回：无。调用：main loop 每 400Hz（远控 400Hz 段），必须在外环之前。
+-// 边界：点动中倾角>5° 或速度环关闭 → stopPositionJog(FAULT)；编码器通道变化 → SOURCE_CHANGED；
+-//   手动通路活动/权限释放期间 → 目标跟随实际位置（悬挂驻车环，防误差累积）。
+-// 400Hz 位置保持（原 updatePositionHold）
+ void positionHold();
+-
+-// captureCurrentPositionTarget — 作用：把当前位置设为新的驻车目标（同时取消点动）。
+-// 参数：无。返回：无。调用：启用位置环（X 0→非0）、跌倒恢复、点动收尾、面板 C 命令（事件级）。
+-// 边界：只写目标/清误差，不改编码器计数与里程坐标（坐标连续）。
+ void captureCurrentPositionTarget();
+-// stopPositionJog — 作用：按原因停止点动并收尾（= cancel + capture）。
+-// 参数 reason：PositionJog::Reason。返回：无。调用：故障/转向/新命令/上层接管（事件级）。
+ void stopPositionJog(int reason);
+ 
+ }  // namespace remote
+--- before/software/firmware/src/remote/remote_control.cpp
++++ after/software/firmware/src/remote/remote_control.cpp
+@@ -1,168 +1,28 @@
+ #include "remote/remote_control.h"
+-
+-// ============================================================
+-// 全局状态定义（core/state.h 的 extern 在此落地，必须在全局作用域）
+-// 远控对象 + 远控专用的控制量。
+-// ============================================================
+-// positionOdom：位置里程（position 单位 count，10.8 counts=1mm）。写：positionHold/capture；读：点动/位置环。
+ PositionOdometry positionOdom;
+-// positionJog：位置点动状态机。写：panel 命令 + 100Hz update；读：positionHold、遥测、params。
+ PositionJog positionJog;
+-// 2026-11-05 前后运动：操作量 -> 速度目标 -> 速度闭环倾角（平衡环不退出）
+-// motionSpeedProfile：^ 前后运动的速度目标斜坡（applied 单位 count/50ms，±5）。写/读：motionDriveTick() 100Hz。
+-MotionSpeedProfile motionSpeedProfile;
+-// motionLean：^ 前后运动的速度误差→倾角（applied 单位 deg，±0.90）。写：motionDriveTick() 100Hz；
+-// 读：remote::leanOffset() → main 每 400Hz 送 control::updateAuthority()。
+-MotionLeanControl motionLean;
+-// motionPlan：前后运动的预测位置环（plan 单位 count）。写/读：motionDriveTick() 100Hz（仅前后运动期间）。
+-// （注：旧注释"X=0 时输出恒 0，行为不变"与当前实现不符，以代码为准：X(positionKp) 编译默认 0.02，
+-//   前后运动时位置修正项会输出；只有把 X 配成 0 才恒为 0。）
+-MotionPositionPlan motionPlan;  // 预测位置环（X=0 时输出恒 0，行为不变）
+-// motionNetSpeed：前后运动专用的 200ms 净速度（count/50ms），只喂运动外环，不参与速度内环/直立环。
+-NetSpeedEstimator motionNetSpeed;  // 前后运动外环专用的 200ms 净速度
+-// manualMotionWasBusy：上一拍运动驱动是否接管（bool）。写：motionDriveTick()；读：remote::motionWasBusy()。
+-bool manualMotionWasBusy = false;
+-// positionSpeedReference：速度参考斜率器（applied 单位 count/50ms，斜率 3.0/s）。写/读：tick100() 100Hz。
+-PositionSpeedReference positionSpeedReference;
+-// positionLean：位置点动的"位置误差→倾角"P 环（applied 单位 deg，±0.30）。写/读：tick100() 100Hz。
+-PositionLeanControl positionLean;
+-// manualTurn：转向状态机（requested/applied 单位差模 STEP Hz，±300）。写：cmd 命令+updateTurn()；读：isActive()。
+ ManualTurnControl manualTurn;
+-// manualForward：^ 手动俯仰轨迹（planned/applied 单位 deg，±2°）。写：cmd 命令 + remote::tick() 400Hz；读：motion_drive。
+ ManualPitchControl manualForward;
+-// positionHoldWasEnabled：位置环（X>0）上一拍是否启用，用于"刚启用时重新 capture"的边沿检测。写/读：positionHold100()。
+-bool positionHoldWasEnabled = false;
+-// Shared arbitration point for future forward/reverse manual commands.
+-// positionHoldSuspended：驻车环是否被悬挂（手动通路/权限释放期间）。写：positionHold() 400Hz；读：位置环/cmd/params。
+-bool positionHoldSuspended = false;
+-
++bool positionHoldWasEnabled=false,positionHoldSuspended=false;
+ namespace remote {
+-
+-// isActive — 作用：转向或手动俯仰任一仍在占用（等价原 manualMotionIsActive()）。
+-// 参数：无。返回 bool。调用：params 写盘前置检查、cmd 前置检查。边界：只反映"手动通路"，不含点动。
+-bool isActive() {
+-  uint32_t now = millis();
+-  return manualTurn.busy(now) || manualForward.busy(now);
++static bool manualWasActive=false;
++bool isActive(){return manualTurn.busy(millis())||manualForward.busy(millis());}
++void tick(float dt){
++  manualForward.update(millis(),dt,pitch-balanceAngleOffset);
++  const bool active=manualForward.busy(millis());
++  if(active!=manualWasActive){
++    if(positionJog.active)stopPositionJog(PositionJog::STOP);
++    captureCurrentPositionTarget();
++    speedCmd=0;
++  }
++  manualWasActive=active;
+ }
+-
+-// ============================================================
+-// 400Hz：手动俯仰目标平滑（原 loop 中的 manualForward.update 一行）
+-// ============================================================
+-// tick — 作用：400Hz 推进手动俯仰轨迹（manualForward.update）。
+-// 参数 dt：控制周期 s（CONTROL_DT=0.0025）。返回：无。
+-// 调用：main loop 远控 400Hz 段。边界：angleError=pitch−平衡点（deg）；≥10° 时 ManualPitchControl 清状态并闩锁。
+-void tick(float dt) {
+-  manualForward.update(millis(), dt, pitch - balanceAngleOffset);
++void tick100(bool & jogPos){positionJogTick(jogPos);}
++float manualSpeed(){return manualForward.planned/ManualPitchControl::maxAngle*5.0f;}
++float turnOffset(){return turnOutput;}
++bool manualPitchBusy(){return manualForward.busy(millis());}
++void resetFault(){
++  manualTurn.clear();manualForward.clear();manualWasActive=false;
++  positionJog.cancel(PositionJog::FAULT);positionHoldSuspended=positionHoldWasEnabled=false;
+ }
+-
+-// ============================================================
+-// 100Hz：运动驱动 / 点动调度 / 位置 P 外环 —— 调度器
+-// 顺序与 updateOuterLoop() 原顺序逐条一致：
+-//   点动 → 运动驱动(接管则返回) → 运动释放 → 位置P外环 → jog倾角 → 速度参考
+-// ============================================================
+-// tick100 — 远控 100Hz 调度器：顺序固定（见 remote_control.h 注释），顺序错会用到旧位置/旧标志。
+-// 参数 jogPos/jogAngle：回传标志。返回：true=运动驱动接管本拍。
+-// 调用：main loop 每 4 个 400Hz 拍一次（100Hz），必须在 control::tick100() 之后。
+-bool tick100(bool & jogPos, bool & jogAngle) {
+-  bool jogPositionControl = false;
+-  // ① 点动调度：推进 PositionJog 状态机；jogPositionControl=true 时本拍位置由点动参考驱动。
+-  positionJogTick(jogPositionControl);
+-  // ② 运动驱动：^ forward≠0 时接管本拍 → 直接返回 true，main 跳过速度 PI（两套目标角不打架）。
+-  // 注意此时 jogPos=true/jogAngle=false：位置由运动环负责，jog 倾角不参与。
+-  if (motionDriveTick()) {
+-    jogPos = true;
+-    jogAngle = false;
+-    return true;
+-  }
+-  // ③ 位置 P 外环：非点动时把位置误差变成目标速度（X/Y/M 参数在这里生效）。
+-  positionHold100(jogPositionControl);
+-  // ④ jog 倾角控制是否参与：点动位置控制中，或 jog 倾角还有残余（释放段）都要算。
+-  // 定距与驻车共用 cascade 位置环；不再同时叠加旧 jog 倾角 P 环。
+-  if (control::positionLoopActive()) positionLean.reset();
+-  bool jogAngleControl = !control::positionLoopActive() && (jogPositionControl || positionLean.busy());
+-  // jog 倾角参与时清掉速度环目标：本拍速度 PI 不能再叠加自己的目标（否则两套位置/速度目标叠加）。
+-  if (jogAngleControl) positionSpeedTarget = targetForwardSpeed = 0;
+-  // jog 方向符号：speedLoopDirection×speedKp 的符号决定"往哪边倾对应前进"。
+-  // task-15：speedLoopDirection 由 BODY_FORWARD_SIGN 推导，本式自动跟随，不再写死。
+-  // 必须与速度环极性一致，否则点动会反向跑。
+-  float jogDirection = speedLoopDirection * speedKp >= 0 ? 1.0f: - 1.0f;
+-  // ⑤ jog 倾角环：仅点动位置控制时喂位置误差，否则喂 0（按 0.30deg/s 释放）；direction 见上。
+-  if (!control::positionLoopActive()) {
+-    positionLean.update(jogPositionControl ? positionError: 0, jogPositionControl, .01f, jogDirection);
+-  }
+-  // v2由cascade统一生成距离制动参考；这里不再提前慢滤一次（点动前馈也不经过3.0/s斜坡）。
+-  if (!control::positionLoopActive()) {
+-    targetForwardSpeed = positionSpeedReference.update(targetForwardSpeed, .01f);
+-  }
+-  jogPos = jogPositionControl;
+-  jogAngle = jogAngleControl;
+-  return false;
+ }
+-
+-// ============================================================
+-// 数据接口
+-// ============================================================
+-// leanOffset — 作用：叠加到目标角的倾角修正 = ^/jog 倾角(motionLean.applied) + SP 纯前馈(leanFF)。
+-//   单位 deg ｜ 调用：main 每 400Hz 传给 control::updateAuthority() ｜ 2026-11-23 task-15。
+-//   SP 通路：leanFF = BODY_FORWARD_SIGN * kLeanFF * speedCmd（纯开环，反馈由 control::cascade 唯一承担）。
+-//   ^ 通路：motionLean.applied（接管时 motionDriveTick 已清 speedCmd → leanFF=0，二者互斥）。
+-float leanOffset() {
+-  const float feedForward = positionJog.active && control::positionLoopActive()
+-      ? BODY_FORWARD_SIGN * kLeanFF * (-positionJog.referenceSpeed)
+-      : motionLeanFeedForward();
+-  return motionLean.applied + feedForward;
+-}
+-
+-// turnOffset — 作用：转向差模输出（turnOutput）。单位 STEP Hz。调用：main 每 400Hz 传给 control::mixMotors()。
+-float turnOffset() {
+-  return turnOutput;
+-}
+-
+-// normalAuthority — 作用：手动俯仰释放斜坡（0..1），给外环权限用。调用：main 每 400Hz。
+-// 边界：手动通路占用时 0（外环退出），释放后 1s 内平滑回到 1。
+-float normalAuthority() {
+-  return manualForward.normalAuthority();
+-}
+-
+-// motionWasBusy — 作用：上一拍运动驱动是否接管。调用：main 每 100Hz 传给 control::outerLoop()。
+-bool motionWasBusy() {
+-  return manualMotionWasBusy;
+-}
+-
+-// resetLean — 作用：清零 jog 倾角。调用：main 在 leanResetRequested 时（速度环被整体关闭）。
+-void resetLean() {
+-  positionLean.reset();
+-}
+-
+-// ============================================================
+-// 停机/故障统一清零：远控侧状态机（原 clearControlOutputDiagnostics 的远控部分）
+-// ============================================================
+-// resetFault — 作用：停机/故障统一清零远控侧状态机（转向/俯仰/点动/倾角/速度参考/悬挂标志）。
+-// 调用：main 的 clearControlOutputDiagnostics()（setup 重试、掉拍、IMU 故障、倒地，事件级）。
+-// 边界：只清状态机与速度参考，不重置位置里程坐标（positionOdom 的坐标保持连续）。
+-void resetFault() {
+-  manualTurn.clear();
+-  manualForward.clear();
+-  // 位置点动状态机：直接置 FAULT 取消（位置坐标不在这里重置，由上层 capture 决定）。
+-  positionJog.cancel(PositionJog::FAULT);
+-  // jog 倾角环清零：故障停机后不得残留倾角继续推车。
+-  positionLean.reset();
+-  // 速度参考清零：这是"真实停机故障"才做的动作；里程坐标保持连续（见下行注释）。
+-  positionSpeedReference.reset();  // Actual motor-stop fault only; odometry remains continuous.
+-  positionHoldSuspended = false;
+-  positionHoldWasEnabled = false;
+-}
+-
+-// manualPitchBusy — 作用：手动俯仰是否占用（manualForward.busy(millis())）。
+-// 调用：main 每 100Hz 传给 control::outerLoop()；cmd 的 ^ 前置检查。
+-bool manualPitchBusy() {
+-  return manualForward.busy(millis());
+-}
+-
+-// jogLeanOffset — 作用：jog 倾角当前输出（positionLean.applied）。单位 deg（±0.30）。
+-// 调用：main 每 100Hz 传给 control::outerLoop()。
+-float jogLeanOffset() {
+-  return positionLean.applied;
+-}
+-
+-}  // namespace remote
+--- before/software/firmware/src/remote/remote_control.h
++++ after/software/firmware/src/remote/remote_control.h
+@@ -1,101 +1,22 @@
+ #pragma once
+-// ============================================================
+-// ============================================================
+-// remote_control — 远控层唯一对外入口：把 ^ 手动通路/位置点动/运动驱动封装成 control 可消费的少量接口。
+-// 依赖方向：remote → control/core 允许；remote 不 include panel（panel 反过来 include remote）。
+-// 调用关系：main loop 在每个 400Hz/100Hz 段按固定顺序调用 tick/positionHold/tick100/updateTurn；
+-//   control 侧只通过包含的函数看到远控：normalAuthority/leanOffset/turnOffset/motionWasBusy/jogLeanOffset；
+-//   panel/cmd.cpp 调命令入口：captureCurrentPositionTarget/stopPositionJog。
+-// ============================================================
+-// remote/remote_control.{h,cpp} — ^ 手动通路 / 点动调度 / EG 增益
+-// 以及远控对控制核心的数据接口（leanOffset / turnOffset / isActive）。
+-//
+-// 依赖方向：remote → control/core 允许；remote 不 include panel。
+-// ============================================================
+ #include <Arduino.h>
+-
+ #include "core/cfg.h"
+ #include "core/state.h"
+ #include "core/util.h"
+-
+ #include "control/balance.h"
+ #include "control/cascade.h"
+ #include "control/motor.h"
+-
+-// 远控子模块
+ #include "remote/manual_pitch.h"
+ #include "remote/manual_turn.h"
+-#include "remote/motion_drive.h"
+ #include "remote/position_jog.h"
+-
+ namespace remote {
+-
+-// ---- 400Hz -----------------------------------------------------
+-// 手动俯仰目标平滑（原 loop 中的 manualForward.update 一行）
+-// tick — 作用：400Hz 推进手动俯仰物体（ManualPitchControl）的轨迹。
+-// 参数 dt：控制周期（s，传 CONTROL_DT=0.0025）。返回：无。
+-// 调用：main loop 远控 400Hz 段，每 400Hz 一次。
+-// 边界：轨迹内的超时/大角度保护由 ManualPitchControl::update() 负责（≥10° 清状态并闩锁）。
++bool parseManualMotion(const char*,float&,float&);
++bool isActive();
+ void tick(float dt);
+-// 位置保持：400Hz 读累计位置，维护停车目标（原 updatePositionHold）
+-// positionHold — 作用：400Hz 位置里程维护 + 驻车目标维护（详见 position_jog.cpp）。
+-// 参数：无。返回：无。调用：main loop 远控 400Hz 段，必须在 100Hz 外环之前（外环要最新位置）。
+-// 边界：内部处理点动故障/编码器通道变化/手动通路悬挂；异常时以 FAULT/SOURCE_CHANGED 停点动。
+-void positionHold();
+-// 转向环：legacy PD + 手动转向状态机 → turnOutput（原 updateTurnLoop）
+-// updateTurn — 作用：400Hz 转向环（legacy PD + 转向状态机 → turnOutput）。
+-// 参数：无。返回：无。调用：main loop 每 400Hz，必须在直立环之后（要用 finalBalanceOutput 算剩余空间）。
+-// 边界：限幅/超时/大角度禁止转向全部在 ManualTurnControl::update() 内（见 manual_turn.h）。
++void tick100(bool &jogPos);
++float manualSpeed();
++float turnOffset();
++bool manualPitchBusy();
++void resetFault();
+ void updateTurn();
+-
+-// ---- 100Hz -----------------------------------------------------
+-// 运动驱动/点动调度（原 updateOuterLoop 第 4 步的远控部分）。
+-// 返回 true = 运动驱动接管本拍（原代码里的 "return"，速度 PI 必须跳过）。
+-// jogPos / jogAngle 为回传的调度标志，交给 control::outerLoop 用于积分清零。
+-// tick100 — 作用：远控 100Hz 调度器（等价原 updateOuterLoop 里远控那几段），按固定顺序执行：
+-//   ① 点动调度 positionJogTick → ② 运动驱动 motionDriveTick（接管则本拍直接返回 true）
+-//   → ③ 位置 P 外环 positionHold100 → ④ jog 倾角环 → ⑤ 速度参考斜率限制。
+-// 参数 jogPos/jogAngle：回传标志（true=本拍位置由 jog 控制/jog 倾角参与），main 传给 control::outerLoop() 用于积分清零。
+-// 返回：true=运动驱动接管本拍（main 必须跳过速度 PI，避免两套目标角打架）；false=常规路径。
+-// 调用：main loop 每 4 拍（100Hz）一次。**必须**在 control::tick100() 之后（位置/速度已更新）。
+-bool tick100(bool & jogPos, bool & jogAngle);
+-
+-// ---- 位置点动入口（panel/cmd 调用）------------------------------
+-// captureCurrentPositionTarget — 作用：把当前位置设为新的驻车目标并停止点动。
+-// 参数：无。返回：无。调用：panel/cmd.cpp 的 C 命令、启停位置环、点动收尾、跌倒恢复。
+-void captureCurrentPositionTarget();
+-// stopPositionJog — 作用：按原因停止点动并收尾（cancel + capture）。
+-// 参数 reason：PositionJog::Reason（STOP/FAULT 等）。返回：无。调用：panel/cmd.cpp/positionHold() 故障路径。
+-void stopPositionJog(int reason);
+-
+-// ---- 数据接口：control 只能通过这些函数"看到"远控，不得直接访问 remote 的对象 ----------
+-// ---- 数据接口（control 只能通过这些量看到远控，见 SPEC §2）--------
+-// isActive — 作用：转向或手动俯仰任一仍在占用（等价原 manualMotionIsActive()）。
+-// 参数：无。返回 bool。调用：params 写盘前置检查、cmd 的 ^/~ 前置检查、高频状态查询。
+-bool isActive();                        // 等价原 manualMotionIsActive()
+-// leanOffset — 作用：运动/jog 叠加的目标倾角修正（等价 motionLean.applied）。
+-// 单位 deg（±0.90）。调用：main 每 400Hz 传给 control::updateAuthority()。
+-float leanOffset();                     // 等价 motionLean.applied
+-// turnOffset — 作用：转向差模输出（等价 turnOutput）。单位 STEP Hz。
+-// 调用：main 每 400Hz 传给 control::mixMotors()；无转向命令时恒 0。
+-float turnOffset();                     // 等价 turnOutput
+-// normalAuthority — 作用：手动俯仰释放斜坡（0..1），给外环权限用（等价 manualForward.normalAuthority()）。
+-// 调用：main 每 400Hz 传给 control::updateAuthority()。
+-float normalAuthority();                // 等价 manualForward.normalAuthority()
+-// motionWasBusy — 作用：上一拍运动驱动是否接管（等价 manualMotionWasBusy）。
+-// 调用：main 每 100Hz 传给 control::outerLoop()（运动旁路时清速度环历史）。
+-bool motionWasBusy();                   // 等价 manualMotionWasBusy
+-// resetLean — 作用：清零 jog 倾角（位置点动的 PositionLeanControl）。
+-// 调用：main 在 leanResetRequested 时（速度环被整体关闭）每 100Hz 检查一次。
+-void resetLean();                       // 速度环整体关闭时清零 jog 倾角
+-// resetFault — 作用：停机/故障统一清零远控侧状态机（转向/俯仰/点动/倾角/速度参考）。
+-// 调用：main 的 clearControlOutputDiagnostics() → setup 重试、掉拍、IMU 故障、倒地（事件级）。
+-void resetFault();                      // 停机/故障统一清零远控状态机（原 clearControlOutputDiagnostics 远控部分）
+-// manualPitchBusy — 作用：手动俯仰是否占用（等价 manualForward.busy(millis())）。
+-// 调用：main 每 100Hz 传给 control::outerLoop()；cmd 的 ^ 前置检查。
+-bool manualPitchBusy();                 // 等价 manualForward.busy(millis())
+-// jogLeanOffset — 作用：jog 倾角当前输出（等价 positionLean.applied）。单位 deg（±0.30）。
+-// 调用：main 每 100Hz 传给 control::outerLoop()。
+-float jogLeanOffset();                  // 等价 positionLean.applied
+-
+-}  // namespace remote
++}

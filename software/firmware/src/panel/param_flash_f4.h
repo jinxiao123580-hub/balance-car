@@ -2,7 +2,10 @@
 #include "param_store.h"
 
 // ============================================================
-// panel/param_flash_f4.h —— STM32F407ZG 内部 flash 上的双备份参数区
+// panel/param_flash_f4.h —— STM32F407(F4) 内部 flash 上的双备份参数区
+//
+// 【batch3.1 注意】核心板 U4 = STM32F407VET6（512KB flash），不是 ZG 的 1MB。
+//   BATCH3_BOARD=1 时参数区改用扇区 6/7（0x08040000/0x08060000）；ZG 仍是扇区 10/11。
 //
 // 扇区映射（F407ZGT6 1MB flash）：
 //   扇区 0~3 各 16KB，扇区 4 为 64KB，扇区 5~11 各 128KB。
@@ -40,10 +43,19 @@
 // 并在临界区用 PRIMASK 关中断，防止 flash 忙时中断向量取指出问题。
 class Stm32F4FlashPort : public ParamStore::FlashPort {
 public:
+#if BATCH3_BOARD
+    // 【batch3.1 / STM32F407VET6（512KB）】扇区 10/11 地址 0x080C0000/0x080E0000 超出 512KB 物理 flash；
+    //   VE 的 128KB 扇区是 5/6/7，取 6/7 双备份。应用本体必须 < 256KB（当前 ~100KB）。
+    static constexpr uint32_t SECTOR_ADDRESS[2] = {0x08040000u, 0x08060000u};
+    static constexpr uint32_t HAL_SECTOR_ID[2]  = {FLASH_SECTOR_6, FLASH_SECTOR_7};
+    static_assert(0x08060000u + 128u * 1024u <= 0x08080000u,
+                  "batch3 参数扇区越出 STM32F407VET6 的 512KB flash");
+#else
     // 两个备份扇区的起始地址（字地址）：0x080C0000 = 扇区10，0x080E0000 = 扇区11。
     static constexpr uint32_t SECTOR_ADDRESS[2] = {0x080C0000u, 0x080E0000u};
     // HAL 的扇区编号参数（FLASH_SECTOR_10 / FLASH_SECTOR_11），与上面地址一一对应。
     static constexpr uint32_t HAL_SECTOR_ID[2]  = {FLASH_SECTOR_10, FLASH_SECTOR_11};
+#endif
     // 每个扇区的字节数 128KB；除以 104B 得每扇区 1260 个记录槽。
     static constexpr uint32_t SECTOR_BYTES      = 128u * 1024u;
 

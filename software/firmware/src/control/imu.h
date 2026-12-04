@@ -3,6 +3,7 @@
 // control/imu.{h,cpp} — BMI270 读写 / 400Hz 配置 / 开机校准
 // ============================================================
 #include <Arduino.h>
+#include "control/imu_timing.h"
 #include <Wire.h>
 #include <SparkFun_BMI270_Arduino_Library.h>
 
@@ -32,7 +33,7 @@ bool readBMI270();
 // initBMI270：BMI270 上电初始化（等电源稳定 → 探测地址 → 软复位 → beginI2C → 试读）。
 //   无参 ｜ 返回 true=芯片就绪 ｜ 调用：main setup() 一次，失败由 setup 的 while 循环重试。
 bool initBMI270();
-// calibrateIMU：开机静止校准（估陀螺零偏 + 初始倾角，写 zero/初始姿态/Kalman 初值）。
+// calibrateIMU：开机静止校准（估陀螺零偏 + 初始倾角，写三轴 gyro zero / Fusion 初始姿态）。
 //   无参 ｜ 返回 false=有效样本不足（<200 或超时 20s），main setup() 会要求摆正重试 ｜ 调用：setup 一次。
 bool calibrateIMU();
 

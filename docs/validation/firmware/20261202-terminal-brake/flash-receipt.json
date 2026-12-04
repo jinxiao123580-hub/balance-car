@@ -1,0 +1,11 @@
+{
+  "status": "flashed_verified_reset",
+  "firmware": "20261202B",
+  "profile": 9,
+  "time": "2026-12-02T10:43:19+08:00",
+  "elf_sha256": "0253a1ca41d5d5509c0b0bd2dd0cb7cffe5e9eb56c3c855dd45649eba7ff65b0",
+  "log": "docs/validation/firmware/20261202-terminal-brake/flash-stlink.log",
+  "log_sha256": "fe59c4e7733be564f3429e1118d3e6a66d786c22184c292711b8dd333d15ecc0",
+  "rebuilt": false,
+  "motion_tested": false
+}

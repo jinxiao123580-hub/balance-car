@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/xioTechnologies/Fusion",
+  "commit": "e660a6fdbc1663a99855c680be6683fbfc95e840",
+  "retrieved": "2026-11-30",
+  "files": {
+    "src/FusionAhrs.c": "439a5a27deaa373ffd64cadf31a72da9a355440f9a4acb95b4079f281e9fdc39",
+    "src/FusionAhrs.h": "fd726d91ece9a5a0074151e5b777aa9578fe3f365a03b94be7d62e4084d23200",
+    "src/FusionConfig.h": "1042ea5f363551d774a339e53c7cc4ce4cb1a5b90eb8fdda19d5ac2e8009ccd6",
+    "src/FusionConvention.h": "c20c3892c38651256d09908b33eb47cfa48593991f6b18e83edc6cb659ce99af",
+    "src/FusionInline.h": "4911c37b8876066054345307f91e6ad015c3b261b036fab619dcd090b45b7dd1",
+    "src/FusionMath.h": "c7f8a14111418ccc2e8c81ab7718baa7c2b3a6f87756954a2922579405d056a0"
+  },
+  "license_sha256": "deea99a9e5920dc1cb5bfd7730fba6ca3fdab691bde7760aa1642e65c650ccca"
+}

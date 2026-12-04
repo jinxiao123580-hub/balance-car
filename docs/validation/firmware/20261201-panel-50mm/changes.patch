@@ -1,0 +1,287 @@
+--- before/software/ble-panel/ble_tune_panel.py
++++ after/software/ble-panel/ble_tune_panel.py
+@@ -114,8 +114,8 @@
+ # hybrid 生效项见下方 PARAM_GROUPS；P/D 进 WSC 角度环，其余（K/I/N/X/Y/M/J/E/W/F/G）由 cascade 解释。
+ PARAMS = [
+     ("P","pitchKp",50.0,0.0,200.0,2,"m/s²/rad","角度反馈"),
+-    ("D","pitchKd",5.0,0.0,50.0,2,"m/s²/(rad/s)","角速度反馈"),
+-    ("O","balanceAngleOffset",2.0,-30.0,30.0,2,"°","机械平衡点"),
++    ("D","pitchKd",1.0,0.0,50.0,2,"m/s²/(rad/s)","角速度反馈"),
++    ("O","balanceAngleOffset",1.0,-30.0,30.0,2,"°","机械平衡点"),
+     ("L","limitHz",9999.0,0.0,20000.0,0,"Hz","最大STEP频率"),
+     ("S","maxWheelAccel",4.0,0.01,10.0,2,"m/s²","最大轮加速度"),
+     ("K","velocityKp",6.0,0.0,50.0,2,"1/s","速度反馈"),
+@@ -141,7 +141,7 @@
+ )
+ # 预设按钮：按钮名 -> ((命令字母, 数值), ...)。点一下只发已有文本命令，末尾自动 ? 回读。
+ PRESETS = (
+-    ("PID初始参数",(("P",50.0),("D",5.0),("K",6.0),("S",4.0),("X",1.0),("Y",50.0),("M",0.1))),
++    ("PID初始参数",(("P",50.0),("D",1.0),("K",6.0),("S",4.0),("X",1.0),("Y",50.0),("M",0.1))),
+ )
+ 
+ CSV_HEADERS = (["time_s"] + TELEM_COLS +
+@@ -445,11 +445,11 @@
+         self.turn_enable.setEnabled(False)
+         self.forward_strength = QDoubleSpinBox()
+         self.forward_strength.setDecimals(1)
+-        self.forward_strength.setRange(0.5, 18.0)
++        self.forward_strength.setRange(0.5, 100.0)
+         self.forward_strength.setSingleStep(0.5)
+-        self.forward_strength.setValue(10.0)
++        self.forward_strength.setValue(50.0)
+         self.forward_strength.setSuffix(" mm")
+-        self.forward_strength.setToolTip("每次从当前位置移动指定距离；到位后保持终点。单次范围 0.5～18 mm。")
++        self.forward_strength.setToolTip("每次从当前位置移动指定距离；默认50mm，到位后保持终点。单次范围0.5～100mm；轨迹速度约5.6mm/s（约90Hz STEP前馈）。需要FFDIST=1新版固件。")
+         self.forward_strength.setEnabled(False)
+         self.forward_button = QPushButton("前进指定距离")
+         self.backward_button = QPushButton("后退指定距离")
+@@ -1065,11 +1065,11 @@
+         if s.startswith("PAR:"):
+             self._par_seen = True
+             caps = s.split()
+-            self._pid_compatible = "CTRL=PID_STEP" in caps and "PROFILE=7" in caps
++            self._pid_compatible = "CTRL=PID_STEP" in caps and ("PROFILE=7" in caps or "PROFILE=8" in caps)
+             self._turn_supported = self._pid_compatible and ("TURN=1" in caps or "TURN=2" in caps)
+             self._motion_closed_loop = "MOTION=3" in caps
+             # 主界面前后使用 SP；旧 ^ 档位通路不再复用。
+-            self._distance_supported = self._pid_compatible and "DIST=1" in caps
++            self._distance_supported = self._pid_compatible and "DIST=1" in caps and "FFDIST=1" in caps and "MAXDIST=100" in caps
+             self._move_supported = self._distance_supported
+             if self._distance_supported and self._distance_status == "等待定距固件回显":
+                 self._distance_status = "就绪，点击执行指定距离"
+@@ -1084,8 +1084,8 @@
+             saved = next((c.split("=", 1)[1] for c in caps if c.startswith("SAVED=")), "")
+             self._update_saved_state(saved)
+             fw_suffix = f" · FW={self._firmware_tag}"
+-            self.motion_mode_label.setText(("定距控制就绪 · 到位保持" if self._move_supported
+-                                                 else "需烧录定距版本固件，前后按钮暂不可用") + fw_suffix)
++            self.motion_mode_label.setText(("速度前馈定距就绪 · 默认50mm · 到位保持" if self._move_supported
++                                                 else "需烧录50mm速度前馈版固件，前后按钮暂不可用") + fw_suffix)
+             self.motion_mode_label.setStyleSheet("" if self._move_supported else "color:#c45100;")
+             self.turn_strength.setMaximum(300 if "TURN=2" in caps else 100)
+             self.forward_strength.setEnabled(self._move_supported)
+@@ -1371,7 +1371,7 @@
+     def _require_pid_profile(self):
+         if getattr(self, "_pid_compatible", False):
+             return True
+-        self.status.setText("等待 PID_STEP / PROFILE=7 回显；当前固件参数单位不匹配，未下发")
++        self.status.setText("等待 PID_STEP / PROFILE=7或8 回显；当前固件参数单位不匹配，未下发")
+         return False
+ 
+     # ---------- O 快速调整 ----------
+@@ -1525,7 +1525,7 @@
+         self.turn_left.setEnabled(turn_ready)
+         self.turn_right.setEnabled(turn_ready)
+         if not self._distance_supported:
+-            text = "等待定距版本固件回显（DIST=1）"
++            text = "等待速度前馈固件回显（FFDIST=1，最大100mm）"
+         elif not self._forward_ready():
+             text = "需实时遥测且位置环开启（X>0）"
+         else:
+@@ -1534,7 +1534,7 @@
+                 direction = 1 if self._distance_delta > 0 else -1
+                 moved = direction * (self._car_position_mm - self._distance_origin_mm)
+                 text += f" · 已走 {moved:.1f} / {abs(self._distance_delta)/10.8:.1f} mm"
+-            text += f" · 位置保持开启 · 倾角偏置 {self._car_lean:+.2f}°"
++            text += f" · 速度前馈约5.6mm/s · 位置保持开启 · 倾角偏置 {self._car_lean:+.2f}°"
+         self.jog_apply_status.setText(text)
+         self.jog_apply_status.setStyleSheet("color:#1565c0;" if ready else "color:#616161;")
+ 
+--- before/software/firmware/src/control/balance.cpp
++++ after/software/firmware/src/control/balance.cpp
+@@ -6,9 +6,9 @@
+ // P,D: m/s² per rad and per rad/s. S: m/s². L: STEP Hz.
+ // The remaining historical fields are diagnostics/protocol slots, not controllers.
+ int balanceDirection = -1;
+-float balanceAngleOffset = 2.0f;
++float balanceAngleOffset = 1.0f;
+ float balanceKp = 50.0f;
+-float balanceKd = 5.0f;
++float balanceKd = 1.0f;
+ float BALANCE_OUTPUT_LIMIT_HZ = 9999.0f;
+ float BALANCE_OUTPUT_SLEW_HZ = 0;
+ float BALANCE_ACCEL_SCALE = 0;
+@@ -53,7 +53,8 @@
+       (pitch-balanceAngleOffset)*radiansPerDegree, gyroPitchRate*radiansPerDegree,
+       vehicleSpeed*mpsPerSpeedUnit, -targetForwardSpeed*mpsPerSpeedUnit,
+       balanceKp, balanceKd, speedKp, MAX_WHEEL_ACCEL_MPS2,
+-      fminf(BALANCE_OUTPUT_LIMIT_HZ,MAX_STEP_HZ)*metresPerStep, CONTROL_DT);
++      fminf(BALANCE_OUTPUT_LIMIT_HZ,MAX_STEP_HZ)*metresPerStep, CONTROL_DT,
++      -motionFeedforwardSpeed*mpsPerSpeedUnit);
+   // Legacy wire slots retain their positions. Angular-correction slots stay zero.
+   speedPContribution = wheelController.velocityTerm;  // m/s²
+   speedIContribution = speedAngleCorrection = speedAngleUnclamped = speedAngleLimited = 0;
+--- before/software/firmware/src/control/cascade.cpp
++++ after/software/firmware/src/control/cascade.cpp
+@@ -36,11 +36,13 @@
+ float telemetrySpeedSnapshot100Hz = 0;
+ bool leanResetRequested = false;
+ float speedMeasTauS = 0;
++float motionFeedforwardSpeed = 0;
+ 
+ namespace control {
+ bool positionLoopActive() { return positionKp > 0.0001f; }
+ 
+ void outerLoop(bool jogPositionControl, float manualSpeed) {
++  motionFeedforwardSpeed=jogPositionControl ? targetForwardSpeed : 0;
+   if (speedCmd!=0 && (uint32_t)(millis()-lastSpeedCmdMs)>=SP_CMD_TIMEOUT_MS) {
+     speedCmd=0;
+     clearMotionIntegrator();
+@@ -78,6 +80,7 @@
+ }
+ 
+ void clearMotionIntegrator() {
++  motionFeedforwardSpeed=0;
+   rampTargetCount=targetVehiclePosition=vehiclePosition;
+   positionError=positionSpeedTarget=targetForwardSpeed=0;
+   speedIntegral=speedError=speedErrorPrev=speedErrorDotFilt=0;
+--- before/software/firmware/src/control/step_pid.h
++++ after/software/firmware/src/control/step_pid.h
+@@ -9,6 +9,7 @@
+   float velocity = 0;  // sole wheel-command integrator, m/s
+   float pitchTerm = 0, rateTerm = 0, velocityTerm = 0;
+   float rawAcceleration = 0, acceleration = 0;
++  float previousFeedforward = 0; // velocity feedforward memory, not another integrator
+ 
+   static float bounded(float x, float limit) {
+     return std::fmax(-limit, std::fmin(x, limit));
+@@ -17,12 +18,12 @@
+ 
+   float update(float pitchErrorRad, float rateRadS, float measuredMps,
+                float requestedMps, float kp, float kd, float kv,
+-               float maxAcceleration, float maxVelocity, float dt) {
++               float maxAcceleration, float maxVelocity, float dt, float feedforwardMps=0) {
+     if (!std::isfinite(pitchErrorRad) || !std::isfinite(rateRadS) ||
+         !std::isfinite(measuredMps) || !std::isfinite(requestedMps) ||
+         !std::isfinite(kp) || !std::isfinite(kd) || !std::isfinite(kv) ||
+         !std::isfinite(maxAcceleration) || !std::isfinite(maxVelocity) ||
+-        !std::isfinite(dt) || dt <= 0 || maxAcceleration <= 0 || maxVelocity <= 0) {
++        !std::isfinite(dt) || !std::isfinite(feedforwardMps) || dt <= 0 || maxAcceleration <= 0 || maxVelocity <= 0) {
+       reset();
+       return 0;
+     }
+@@ -31,7 +32,11 @@
+     // Positive velocity feedback matches the chosen inverted-pendulum coordinates:
+     // braking first moves the wheels under the centre of mass.
+     velocityTerm = kv * (measuredMps - requestedMps);
+-    rawAcceleration = pitchTerm + rateTerm + velocityTerm;
++    // Increment the same wheel command by the trajectory's change in feedforward.
++    // Constant feedforward is added once, never accumulated every tick.
++    const float feedforwardAcceleration=(feedforwardMps-previousFeedforward)/dt;
++    previousFeedforward=feedforwardMps;
++    rawAcceleration = pitchTerm + rateTerm + velocityTerm + feedforwardAcceleration;
+     acceleration = bounded(rawAcceleration, maxAcceleration);
+     velocity = bounded(velocity + acceleration * dt, maxVelocity);
+     return velocity;
+--- before/software/firmware/src/core/state.h
++++ after/software/firmware/src/core/state.h
+@@ -405,3 +405,4 @@
+ 
+ // Active PID acceleration limit (S), m/s².
+ extern float MAX_WHEEL_ACCEL_MPS2;
++extern float motionFeedforwardSpeed; // count/50ms, forward-positive, distance trajectory only
+--- before/software/firmware/src/panel/cmd.cpp
++++ after/software/firmware/src/panel/cmd.cpp
+@@ -87,7 +87,7 @@
+   uint8_t vlen = len;
+   while (vlen > 0 && (cmd[vlen - 1] == ' ' || cmd[vlen - 1] == '\r' || cmd[vlen - 1] == '\n')) vlen--;
+   if (key == '?') {
+-    reply.print("PAR: CTRL=PID_STEP PROFILE=7 TURN=2 MOVE=6 MOTION=3 DIST=1 FW=20261201P");
++    reply.print("PAR: CTRL=PID_STEP PROFILE=8 TURN=2 MOVE=6 MOTION=3 DIST=1 FFDIST=1 MAXDIST=100 FW=20261201F");
+     const char keys[]="PDOLSKXYMTU";
+     const float values[]={balanceKp,balanceKd,balanceAngleOffset,BALANCE_OUTPUT_LIMIT_HZ,
+       MAX_WHEEL_ACCEL_MPS2,speedKp,positionKp,MAX_POSITION_RETURN_SPEED,POSITION_DEADBAND_COUNT,turnKp,turnKd};
+--- before/software/firmware/src/panel/param_store.h
++++ after/software/firmware/src/panel/param_store.h
+@@ -46,9 +46,9 @@
+ constexpr uint8_t  PARAM_COUNT    = 22;   // 与面板 22 项、PAR 回显顺序一致
+     // 记录格式版本：改参数顺序/语义必须 +1，否则旧记录会被当成有效值套到新语义上。
+     // 2026-11-12 从 2 升到 3，作废旧记录以让新默认值（O=4.0 那一版）生效。
+-constexpr uint16_t FORMAT_VERSION = 7; // PID acceleration units; 22-slot physical layout unchanged.
++constexpr uint16_t FORMAT_VERSION = 8; // Distance velocity feedforward profile; same SI units as v7.
+     // Same 22-slot layout; v4/v5 import the user-requested full v6 baseline.
+-constexpr uint16_t LEGACY_FORMAT_VERSION = 6;
++constexpr uint16_t LEGACY_FORMAT_VERSION = 7;
+ constexpr uint16_t OLDER_FORMAT_VERSION = 5;
+     // 记录魔数 "PCH3"（小端字节序列 'P','C','H','3'），用于快速排除空白/垃圾扇区。
+ constexpr uint32_t RECORD_MAGIC   = 0x50434833u;  // "PCH3"
+@@ -282,7 +282,7 @@
+         // version(低 16 位) | count(高 16 位)
+         const uint16_t version = static_cast<uint16_t>(w[1] & 0xFFFFu);
+         if (version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION &&
+-            version != OLDER_FORMAT_VERSION && version != 4) return false;
++            version != OLDER_FORMAT_VERSION && version != 6 && version != 4) return false;
+         if (static_cast<uint16_t>(w[1] >> 16) != PARAM_COUNT) return false;
+         // 有限性检查：自平衡车吃到 NaN/Inf 参数会直接失控，宁可回默认值
+         const float* v = reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(w) + 12);
+--- before/software/firmware/src/panel/params.cpp
++++ after/software/firmware/src/panel/params.cpp
+@@ -70,9 +70,15 @@
+ }
+ static bool paramApplyStored(const float *values,uint16_t version) {
+   if(version==ParamStore::FORMAT_VERSION){paramApply(values);return false;}
++  if(version==7){
++    paramApply(values); // same SI units; preserve stored custom gains
++    balanceKd=1;balanceAngleOffset=1; // user's confirmed D/O for this test profile
++    return true;
++  }
+   const float oldO=values[paramSlotIndexOf('O')];
+   paramApply(paramDefaults);
+-  if(isfinite(oldO)&&fabsf(oldO)<=30)balanceAngleOffset=oldO;
++  (void)oldO;
++  balanceKd=1;balanceAngleOffset=1;
+   return true; // RAM only; never erase or auto-SAVE old profiles
+ }
+ bool paramWriteAllowed() {
+@@ -189,7 +195,7 @@
+     BTSerial.print((unsigned long) paramScan.seq);
+     BTSerial.print(" sector=");
+     BTSerial.println((int) paramScan.sector);
+-    if (paramDirty) BTSerial.println("PARAMS: PID v7 gains applied; calibrated O retained; SAVE to persist");
++    if (paramDirty) BTSerial.println("PARAMS: motion profile v8 applied with D/O=1; SAVE to persist");
+     ParamStore::Store().prepare(paramPort, paramScan);
+   } else {
+     BTSerial.println("PARAMS: compiled defaults");
+--- before/software/firmware/src/remote/position_jog.h
++++ after/software/firmware/src/remote/position_jog.h
+@@ -47,9 +47,11 @@
+ struct PositionJog {
+     static constexpr uint32_t JOG_HEARTBEAT_TIMEOUT_MS = 1000;
+     static constexpr uint32_t JOG_TIMEOUT_MS = 15000;
++    static constexpr float MAX_DISTANCE_COUNT = 1080.0f; // 100mm; 50mm = 540count
+     enum Reason {NONE=0,RUNNING=1,ARRIVED=2,STOP=3,LINK_LOST=4,SOURCE_CHANGED=5,FAULT=6,TIMEOUT=7};
+     bool active=false,seen=false;
+     uint32_t sequence=0,started=0,lastHeartbeat=0;
++    uint32_t timeoutMs=JOG_TIMEOUT_MS;
+     int source=0,reason=NONE;
+     float goal=0,reference=0,referenceSpeed=0,speed=0,settled=0;
+     JogArrivalWindow arrival;
+@@ -63,7 +65,9 @@
+         seen=true;sequence=id;
+         if(delta==0){cancel(STOP);return true;}
+         if(!active){reference=position;referenceSpeed=0;speed=0;}
+-        goal=position+ManualTurnControl::clamp(delta,-200,200);
++        goal=position+ManualTurnControl::clamp(delta,-MAX_DISTANCE_COUNT,MAX_DISTANCE_COUNT);
++        // Existing trajectory: <=60count/s. Add ramp/arrival time for longer moves.
++        timeoutMs=(uint32_t)std::fmax((float)JOG_TIMEOUT_MS,std::fabs(goal-position)/60.0f*1000.0f+8000.0f);
+         source=mode;started=lastHeartbeat=now;
+         settled=0;arrival.reset(position);active=true;reason=RUNNING;
+         return true;
+@@ -76,7 +80,7 @@
+         }
+         if(mode!=source){cancel(SOURCE_CHANGED);return;}
+         if(uint32_t(now-lastHeartbeat)>JOG_HEARTBEAT_TIMEOUT_MS){cancel(LINK_LOST);return;}
+-        if(uint32_t(now-started)>JOG_TIMEOUT_MS){cancel(TIMEOUT);return;}
++        if(uint32_t(now-started)>timeoutMs){cancel(TIMEOUT);return;}
+         float remaining=goal-reference;
+         float direction=remaining>=0 ? 1.0f : -1.0f;
+         float leadRoom=std::fmax(0.0f,50.0f-direction*(reference-position));
+@@ -98,7 +102,7 @@
+ inline bool parseJogFrame(const char* text,uint32_t& id,float& delta){
+     const char* rest=nullptr;if(!parseJogId(text,id,rest)||*rest!=',')return false;
+     const char* value=rest+1;char* end=nullptr;float v=std::strtof(value,&end);
+-    if(end==value||*end!='\0'||!std::isfinite(v)||std::fabs(v)>200||(v!=0 && std::fabs(v)<5))return false;
++    if(end==value||*end!='\0'||!std::isfinite(v)||std::fabs(v)>PositionJog::MAX_DISTANCE_COUNT||(v!=0 && std::fabs(v)<5))return false;
+     delta=v;return true;
+ }
+ extern PositionOdometry positionOdom;

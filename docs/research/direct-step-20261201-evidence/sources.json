@@ -1,0 +1,60 @@
+{
+  "retrieved_at": "2026-12-01T15:24:13.601816+08:00",
+  "projects": [
+    {
+      "repository": "kamilpinas12/Self_Balancing_Robot",
+      "commit": "df098b1af9ceecce6faafd70f22eabe93a4600c3",
+      "files": [
+        {
+          "path": "robot_stm/Core/Src/robot.c",
+          "blob_sha": "9a693f04a83d122b8d7db4608f89f38a59da3034",
+          "sha256": "158cbccbd6632af07e72a47f5b4394b3cf7adbbb16740926aedf17c90893a4cc",
+          "url": "https://github.com/kamilpinas12/Self_Balancing_Robot/blob/df098b1af9ceecce6faafd70f22eabe93a4600c3/robot_stm/Core/Src/robot.c"
+        },
+        {
+          "path": "robot_stm/Core/Src/stepper_lib.c",
+          "blob_sha": "3b04d4c5daa1db624d96c0ce5d59a604cdb9419e",
+          "sha256": "9a605c7a35538642d87bb0a8968cefa581c284df5e1bd18a68f417d2634aaad6",
+          "url": "https://github.com/kamilpinas12/Self_Balancing_Robot/blob/df098b1af9ceecce6faafd70f22eabe93a4600c3/robot_stm/Core/Src/stepper_lib.c"
+        },
+        {
+          "path": "robot_stm/Core/Inc/helpers.h",
+          "blob_sha": "846d21439367a3caf6092e03db7a11b83f4cbc49",
+          "sha256": "4998c722a0af808576f2474c44ed27c7afe2841e6827f5023c2fd73cb667f79b",
+          "url": "https://github.com/kamilpinas12/Self_Balancing_Robot/blob/df098b1af9ceecce6faafd70f22eabe93a4600c3/robot_stm/Core/Inc/helpers.h"
+        },
+        {
+          "path": "README.md",
+          "blob_sha": "e063ea381f10fd7cadd122d8dc7e8b199b620f2c",
+          "sha256": "aa2b0e556c3045859d16409b9abfae78ec390c4fb0cf0a4988d2ed11313b7d44",
+          "url": "https://github.com/kamilpinas12/Self_Balancing_Robot/blob/df098b1af9ceecce6faafd70f22eabe93a4600c3/README.md"
+        }
+      ]
+    },
+    {
+      "repository": "lgitrt/BalancingRobot",
+      "commit": "dfa31fb4a9c52059f02f9de77e2aeed7dfff9e0e",
+      "files": [
+        {
+          "path": "STM32Code/BalancingRobot/Core/Src/controller.c",
+          "blob_sha": "49f4c4e28de78ae772d58bcf3be07350bde33a1f",
+          "sha256": "2d08d19342d3213a50a49ecd029bf294383a6975395e41392c5995de6ecf530a",
+          "url": "https://github.com/lgitrt/BalancingRobot/blob/dfa31fb4a9c52059f02f9de77e2aeed7dfff9e0e/STM32Code/BalancingRobot/Core/Src/controller.c"
+        },
+        {
+          "path": "STM32Code/BalancingRobot/Core/Src/stepper.c",
+          "blob_sha": "142d885a325ecc4c277fa842cba37f6f397b8182",
+          "sha256": "9e384fc2fac826fa01c28d90e4c5a98bb88bb728b5a9fcf6ff012443cf77d6bc",
+          "url": "https://github.com/lgitrt/BalancingRobot/blob/dfa31fb4a9c52059f02f9de77e2aeed7dfff9e0e/STM32Code/BalancingRobot/Core/Src/stepper.c"
+        },
+        {
+          "path": "README.md",
+          "blob_sha": "1d967331e9ab8e2a80c5d3b078b44c044056f130",
+          "sha256": "32b083b8e27e6bacf5c3f5ded0dcf6448c5cc2055535cd4adaf8acb3b217b4bc",
+          "url": "https://github.com/lgitrt/BalancingRobot/blob/dfa31fb4a9c52059f02f9de77e2aeed7dfff9e0e/README.md"
+        }
+      ]
+    }
+  ],
+  "purpose": "Read source only; no downloaded code executed; no firmware change."
+}

@@ -50,6 +50,11 @@ void initMotors();
 //   调用：main setup() 一次；边界：A 相边沿频率决定 ISR 负载，本车 <100kHz 无压力。
 void initEncoders();
 
+#if BATCH3_BOARD
+// encoderNoPulseDetected —— 编码器1 无脉冲诊断（仅 batch3；见 motor.cpp mixMotors）。
+bool encoderNoPulseDetected();
+#endif
+
 // ---- TMC2209 UART 配置（TMC_STANDALONE_STEP_DIR=1 时整段不编译）----
 // ---- TMC2209 UART 配置：TMC_STANDALONE_STEP_DIR=1（当前）时整段不编译，不影响 Flash/RAM ----
 #if !TMC_STANDALONE_STEP_DIR

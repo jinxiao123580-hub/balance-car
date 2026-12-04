@@ -1,0 +1,7 @@
+{
+  "status": "flashed_verified_reset",
+  "manifest": "docs/validation/firmware/20261202-fixed-goal/manifest.json",
+  "environment": "pid_step",
+  "elf_sha256": "61285fe480a01193c96f10c511fe8fce8ab27b65e863fbea954f3f58c271c2da",
+  "hex": "docs/validation/firmware/20261202-fixed-goal/pid_step/firmware.hex"
+}

@@ -1,8 +1,12 @@
 #include "control/motor.h"
+#include "control/encoder_watch.h"
 
 #include "control/cascade.h"  // positionLoopActive()：MIN_HZ 只在运动控制 v2 激活时生效
 
 namespace control {
+#if BATCH3_BOARD
+static EncoderWatchState s_encoder1Watch = {};
+#endif
 
 // ============================================================
 // TMC2209 双板 UART 配置（独立 STEP/DIR 模式下不编译）
@@ -347,6 +351,9 @@ void stopMotor2() {
 }
 // stopBothMotors：两路一起停（倒地/IMU 失效/掉拍/欠压等统一入口）｜ 无参/无返回 ｜ 400Hz 任一拍可调用。
 void stopBothMotors() {
+#if BATCH3_BOARD
+  s_encoder1Watch = {};  // Restart the diagnostic window after stop/fault.
+#endif
   stopMotor1();
   stopMotor2();
 
@@ -375,9 +382,28 @@ void setMotor2(float commandHz) {
 // mixMotors：直立共模 + 转向差模合成两轮命令 ｜ 参数 turnOffsetHz 单位 Hz（转向差动）｜ 无返回 ｜ 400Hz。
 // Motor1 = finalBalanceOutput + turnOffsetHz；Motor2 = finalBalanceOutput - turnOffsetHz。
 // 边界：任一轮 |命令|<1Hz 会被 setMotor 停；单轮超 MAX_STEP_HZ 会被夹紧（差动仍保留）。
+#if BATCH3_BOARD
+// 编码器无脉冲诊断状态（仅诊断，不参与控制）：上次计数/上次变化时刻/标志。
+
+// encoderNoPulseDetected —— 是否判定编码器1无脉冲（编码器缺失/断线）；仅 batch3 有效。
+bool encoderNoPulseDetected() {
+  return s_encoder1Watch.noPulse;
+}
+#endif
+
 void mixMotors(float turnOffsetHz) {
   float motor1Command = finalBalanceOutput + turnOffsetHz;
   float motor2Command = finalBalanceOutput - turnOffsetHz;
+#if BATCH3_BOARD
+  // 编码器无脉冲诊断（只置诊断标志，不改 PID_STEP 的固定反馈选择）：
+  //   有命令(|Hz|≥ENCODER_NO_PULSE_CMD_HZ)且 500ms 内编码器计数完全不变 → 判"编码器缺失/断线"。
+  //   限制：浮空脚可能拾取噪声产生假计数，故只作诊断，不能当"编码器正常"的证明。
+  {
+    updateEncoderWatch(s_encoder1Watch, millis(), encoder1Count, motor1Command,
+                       ENCODER_NO_PULSE_CMD_HZ, ENCODER_NO_PULSE_MS);
+  }
+#endif
+#if CONTROL_SCHEME != 3
   // ---- 输出最小速度（运动控制 v2 补丁 A，仿 kairobyte MIN_SPEED）----
   // 步进 + 静摩擦：算出来的电机命令只要不为 0，就至少给 ±MIN_HZ，让低速指令变成
   // "连续爬行"而不是"抖一下就停"。
@@ -393,6 +419,8 @@ void mixMotors(float turnOffsetHz) {
       motor2Command = (motor2Command > 0.0f ? MIN_HZ : - MIN_HZ);
     }
   }
+#endif
+  // PID_STEP: preserve the small integrated command; do not force a 60Hz jump.
   setMotor1(motor1Command);
   setMotor2(motor2Command);
 }
@@ -427,13 +455,26 @@ void encoder2ISR() {
 // ============================================================
 // 编码器初始化
 // ============================================================
-// initEncoders：编码器初始化（调用：main setup() 一次）：4 脚 INPUT_PULLUP，A 相挂 CHANGE 中断。
-// 边界：B 相只被 digitalRead 读电平，不产生中断；上拉依赖编码器开漏输出，线长时注意干扰。
+// initEncoders：编码器初始化（调用：main setup() 一次）：4 脚输入 + A 相挂 CHANGE 中断。
+// 引脚模式按硬件合同 `batch3_1/encoder_levels/ENCODER_LEVEL_CONTRACT.md`：
+//   batch3.1：编码器 **+5V 供电**、输出高电平按 5V 处理（MS42CG 具体输出级仍待核）；PA0/PA1/PB6/PB7 均为 FT
+//     （ST DS8626 Rev12 Table 7）。ST p117 Table48 脚注5：VIN>VDD+0.3 时必须关闭内部上/下拉
+//     ⇒ batch3 用 **INPUT（浮空，无内部上/下拉）**，不配成 analog。
+//   旧板：未获旧板编码器电平证据 → 保持原 INPUT_PULLUP（行为与二进制逐字节不变）。
+// 边界：B 相只被 digitalRead 读电平，不产生中断；编码器拔线时 PA0 在 S1 松开时无该 1k 拉高路径；PA1 有 LED 支路、
+//   PB6/PB7 浮空（读数不可信）→ 由 mixMotors() 的无脉冲诊断 encoderNoPulseDetected() 标记（仅诊断）。
 void initEncoders() {
+#if BATCH3_BOARD
+  pinMode(ENCODER1_A_PIN, INPUT);
+  pinMode(ENCODER1_B_PIN, INPUT);
+  pinMode(ENCODER2_A_PIN, INPUT);
+  pinMode(ENCODER2_B_PIN, INPUT);
+#else
   pinMode(ENCODER1_A_PIN, INPUT_PULLUP);
   pinMode(ENCODER1_B_PIN, INPUT_PULLUP);
   pinMode(ENCODER2_A_PIN, INPUT_PULLUP);
   pinMode(ENCODER2_B_PIN, INPUT_PULLUP);
+#endif
   attachInterrupt(digitalPinToInterrupt(ENCODER1_A_PIN), encoder1ISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(ENCODER2_A_PIN), encoder2ISR, CHANGE);
 

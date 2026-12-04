@@ -1,0 +1,170 @@
+{
+  "time": "2026-12-01T16:04:36.688378+08:00",
+  "status": "flashed_verified_reset",
+  "intended_upload_env": "pid_step",
+  "flash_address": "0x08000000",
+  "upload_policy": "Wait for user 烧录. Hash-check archived ELF, upload with nobuild, verify/reset only. No tuning or BLE tests.",
+  "control": "position/velocity reference -> pitch PD + velocity feedback -> acceleration -> single wheel-speed integrator -> existing STEP driver",
+  "reference": {
+    "repository": "lgitrt/BalancingRobot",
+    "commit": "dfa31fb4a9c52059f02f9de77e2aeed7dfff9e0e",
+    "controller": "PID (pitch Ki=0)"
+  },
+  "parameters": {
+    "P": 50,
+    "D": 5,
+    "O": 2,
+    "L": 9999,
+    "S": 4,
+    "K": 6,
+    "X": 1,
+    "Y": 50,
+    "M": 0.1,
+    "T": 0,
+    "U": 0
+  },
+  "profile": {
+    "version": 7,
+    "physical_slots": 22,
+    "active_controls": 11,
+    "legacy_versions": [
+      4,
+      5,
+      6
+    ],
+    "migration": "Reset obsolete gains/units, preserve valid O; no automatic SAVE. v7 restores active custom tuning; retired slots forced zero."
+  },
+  "unchanged_code": {
+    "src/control/motor.cpp": "8cd37ed69cbcf1a99db4571f4244370f5ee61dc17a68d5ac58d0aba688cd4aab",
+    "src/control/motor.h": "5f6614697dc1d79be73a8bb8a634f0de1a2cedb84b36c465ccb67b80fd01b124",
+    "src/control/imu.cpp": "370bcc022c3d64330333637ae8e48810e417cad0c0b092203c08e296150cc6f1",
+    "src/control/attitude.cpp": "10ded217681e9346d3e36140aaedaa57c69dbb0f1480008802180ff1b8538bca",
+    "src/control/attitude.h": "ff7cfdce2f7b69f61b793d3d44298d1e27c474422aef7e79472f756241b36cf0",
+    "src/control/speed_est.cpp": "651e81d2111fd10c4e48dbe006e96d6b1a2e74da693d47fca87987a658fdcf69",
+    "src/control/speed_est.h": "78979cf075cb4fbce68bef1f83299d7b45f0afff043926dce5dc9de49d1b7a55"
+  },
+  "validation": {
+    "actual_firmware_behavior_checks": 25,
+    "nominal_model_checks": 12,
+    "nominal_model_scenarios": 4,
+    "migration": "pass",
+    "panel_distance": "pass",
+    "panel_profile_and_BLE_AST": "pass",
+    "old_controllers_not_linked": true,
+    "hex_payload_verified": 89572,
+    "physical_validation": false,
+    "flashed": true
+  },
+  "environments": {
+    "pid_step": {
+      "files": {
+        "firmware.elf": {
+          "sha256": "d836b9a0dae1c0ee28d71a731856d64f8b4fe8aa4ea12be0c3351a9fa27aba9c",
+          "bytes": 172364
+        },
+        "firmware.bin": {
+          "sha256": "ef089e23d45902678a4cec7fd1c0f1ea13f9624a3bcb4a47d2f186771aa127a0",
+          "bytes": 89580
+        },
+        "firmware.hex": {
+          "sha256": "59002a1ef7873a65086cf818e135c468689855b660645f8b4eb5ef5f743b26d8",
+          "bytes": 252025
+        }
+      },
+      "ram_bytes": 8316,
+      "flash_bytes": 89112
+    }
+  },
+  "changed_files": [
+    "software/ble-panel/ble_tune_panel.py",
+    "software/firmware/platformio.ini",
+    "software/firmware/src/control/balance.cpp",
+    "software/firmware/src/control/balance.h",
+    "software/firmware/src/control/cascade.cpp",
+    "software/firmware/src/control/cascade.h",
+    "software/firmware/src/control/step_pid.h",
+    "software/firmware/src/core/cfg.h",
+    "software/firmware/src/core/state.h",
+    "software/firmware/src/main.cpp",
+    "software/firmware/src/panel/cmd.cpp",
+    "software/firmware/src/panel/param_store.h",
+    "software/firmware/src/panel/params.cpp",
+    "software/firmware/src/panel/telemetry.cpp",
+    "software/firmware/src/remote/manual_pitch.h",
+    "software/firmware/src/remote/position_jog.cpp",
+    "software/firmware/src/remote/position_jog.h",
+    "software/firmware/src/remote/remote_control.cpp",
+    "software/firmware/src/remote/remote_control.h"
+  ],
+  "source_sha256": {
+    "src/control/attitude.cpp": "10ded217681e9346d3e36140aaedaa57c69dbb0f1480008802180ff1b8538bca",
+    "src/control/attitude.h": "ff7cfdce2f7b69f61b793d3d44298d1e27c474422aef7e79472f756241b36cf0",
+    "src/control/balance.cpp": "091f6a96d3f4ca99a3410303a7792181650bf79ece844e681a38e1a2a7b9165f",
+    "src/control/balance.h": "70135862c887531acb9735d81c34dc3d19f19385a048ed9c7283ce9eefaa75a1",
+    "src/control/cascade.cpp": "903fd610aefb1ba48c400c1acfdac16d97277e382e163cb4c2579284fc6d54c0",
+    "src/control/cascade.h": "72bbf83529762ead51ebb307c01e923c4c59a34bcf6249a2da9fbf1a9e260203",
+    "src/control/imu.cpp": "370bcc022c3d64330333637ae8e48810e417cad0c0b092203c08e296150cc6f1",
+    "src/control/imu.h": "fcef4d376a157a371c969ea2f5bc89637ec6b869f25ea8c1a0283872bd7d8f00",
+    "src/control/motor.cpp": "8cd37ed69cbcf1a99db4571f4244370f5ee61dc17a68d5ac58d0aba688cd4aab",
+    "src/control/motor.h": "5f6614697dc1d79be73a8bb8a634f0de1a2cedb84b36c465ccb67b80fd01b124",
+    "src/control/scheme_lqr.cpp": "74655257c8e7675d574f39f2fec9e70e3b26f9f6c761cc499fc100adff88b11d",
+    "src/control/scheme_lqr.h": "8e1745d4af841af44bc511bce8e8a79561a585bcd3478775cb599c1a93b6eb4a",
+    "src/control/scheme_wsc.cpp": "4e284a6f450497894dd40f1e9a5411baad126b9b2a5bdca06aded464add16213",
+    "src/control/scheme_wsc.h": "93da6f91fe7d84be685fb67b5a4fe66d5acb3e3cef92627cff22b40ea526c29c",
+    "src/control/speed_est.cpp": "651e81d2111fd10c4e48dbe006e96d6b1a2e74da693d47fca87987a658fdcf69",
+    "src/control/speed_est.h": "78979cf075cb4fbce68bef1f83299d7b45f0afff043926dce5dc9de49d1b7a55",
+    "src/control/step_pid.h": "e298b31ce700b2b9ef9faf74bf9b423b54187d4f123aff40c774e8ad3aa64cf7",
+    "src/core/cfg.h": "124afb9d1b6524957bb2320d697a60f88066adb0ba5b81e1af2610eedfc3f297",
+    "src/core/state.h": "6eddc691c9945040e35ce0b3f5563251e0dcc3a9d08bf029bb03adcbbec4fc0e",
+    "src/core/util.h": "d74d2283bb1597cbe60ab609b403a15db36f78ebd6f14918d1d3b2a9a1c43b94",
+    "src/main.cpp": "a62eee69ad99fae9cc23560197ccc01453368f8e18b1c6450d2c058599585e0b",
+    "src/panel/cmd.cpp": "d20f13c6e029e383ba1cb97fc0c336821d12fa41cb75a617d46d5721b14e235d",
+    "src/panel/cmd.h": "2a2bfaf82913d52d41c5b7cc7a63a022db5fb6e76711a6f1fcbdda9e449aabbf",
+    "src/panel/diag.cpp": "2936d467d25a35eedcc2cf851c4eeede391a436f1006c4bb97d0fdcbac583c45",
+    "src/panel/diag.h": "689a167bf5277ed95abd6fe901f545b1d4ab9f17b84a05c83533c7332fb89a90",
+    "src/panel/jetson_frame.h": "d7595c591c49e45788a745f858aa04666b0b15d2a80505353811ae4114daf391",
+    "src/panel/jetson_link.cpp": "732cad21b57d19d78baff60a7f41c06e0011249a26e28b0ee9055588b23fb51c",
+    "src/panel/jetson_link.h": "c9cf74828e91c5e07ddeaeb5e65a01b994e0589fe6d21fc6c0d120a28636861d",
+    "src/panel/param_flash_f4.h": "61a2f25cd8cf352e30c04a4cffc273f75cb1e36e4fd5ef8b3372177bf8efe3a2",
+    "src/panel/param_store.h": "0f21c247fcae813b04d67f125ba4e4da4f62b766d3abd836e9e270a4675644ad",
+    "src/panel/params.cpp": "f5ce6a2b91d18dafd156890010cd4fcad8240fbc59122a91c9e36ddad7a3d016",
+    "src/panel/params.h": "58724f0b03849af0024e63f3ce1c3401f533d7fd106a94b9cd28228952b21098",
+    "src/panel/telemetry.cpp": "59fa6785e4b0598d0dae68d3f9f769eaef102c63540f75800e35bba4955c2957",
+    "src/panel/telemetry.h": "c7f7e7b11ee507510688909ea9c406e68c65b9bea7f07fa2ac92644dd7c17498",
+    "src/remote/manual_pitch.cpp": "a6c2b33a8d659d87e08415dfc9a205be3eefc3fb8746eacab8973891924df88c",
+    "src/remote/manual_pitch.h": "829e40cee208909f9fa38eea567141daea60071b014ca2a0f83f70b3e7768e31",
+    "src/remote/manual_turn.cpp": "cf2873ac3152ce18e11c8bf994ec45dc467ed47b065ec34a875295b72017b293",
+    "src/remote/manual_turn.h": "c3573172b3ca76c49da91130a6c43780dd858f4e2096fa76989d0b77da3a7429",
+    "src/remote/motion_drive.cpp": "4a24f1a027d5d4ffe06e443a98d7405e9ede755bbc8559b2dc474ff0f81ef0dc",
+    "src/remote/motion_drive.h": "1bf1f275c3f9c438803da1049ff9eb1252d27cbb2d9b5b2c4b5029a9f075d277",
+    "src/remote/position_jog.cpp": "0691745ec497bfb97b26d087c474db600c491cdd9fd5f9d0be66186a82e18c34",
+    "src/remote/position_jog.h": "84c37d7f477790eed7811b1441dbd6e68cebd2b79ca9b8e48250d3ce3fd5f9c5",
+    "src/remote/remote_control.cpp": "d79fbecc5075c0a7f6ce7a6d808c9e967244711d9f2fe79596cb6e58673ffc6c",
+    "src/remote/remote_control.h": "4c37d7b79196c6204af4bcc207fe771fe9457b12962988ba10284fe93f32819b",
+    "lib/Fusion/library.json": "160befbfdbf78348045dce182b67bd8b9569d1defc8a1d49c0d200106947d2c7",
+    "lib/Fusion/LICENSE.md": "deea99a9e5920dc1cb5bfd7730fba6ca3fdab691bde7760aa1642e65c650ccca",
+    "lib/Fusion/README.md": "f7bcbc6cb2e9c5bc65b2e892904954dcbc972d429a83d25979e5c2bf8ef1f536",
+    "lib/Fusion/src/FusionAhrs.c": "439a5a27deaa373ffd64cadf31a72da9a355440f9a4acb95b4079f281e9fdc39",
+    "lib/Fusion/src/FusionAhrs.h": "fd726d91ece9a5a0074151e5b777aa9578fe3f365a03b94be7d62e4084d23200",
+    "lib/Fusion/src/FusionConfig.h": "1042ea5f363551d774a339e53c7cc4ce4cb1a5b90eb8fdda19d5ac2e8009ccd6",
+    "lib/Fusion/src/FusionConvention.h": "c20c3892c38651256d09908b33eb47cfa48593991f6b18e83edc6cb659ce99af",
+    "lib/Fusion/src/FusionInline.h": "4911c37b8876066054345307f91e6ad015c3b261b036fab619dcd090b45b7dd1",
+    "lib/Fusion/src/FusionMath.h": "c7f8a14111418ccc2e8c81ab7718baa7c2b3a6f87756954a2922579405d056a0",
+    "lib/Fusion/upstream.json": "2e89aa4ff6efc7a8caf394bd0580a3ac9c1570bdf2ec3c38ae0d20a0b8d55cd8",
+    "lib/README": "9e753e4bef2bb4c7a3784561f50d0c42ceb7bd0c65f183e73209e86ec9892192",
+    "platformio.ini": "08bbfb2b1670e22ae57a96a9fa7c729c8008a3c60d184385d72df02f8d5bfd05"
+  },
+  "panel_sha256": "0af3240be8eac901abdcbc104ef334dc0042680c05c66b834571bdc6cd717457",
+  "flash_receipt": {
+    "time": "2026-12-01T16:09:16.0988086+08:00",
+    "environment": "pid_step",
+    "elf_sha256": "d836b9a0dae1c0ee28d71a731856d64f8b4fe8aa4ea12be0c3351a9fa27aba9c",
+    "programming": "finished",
+    "verification": "Verified OK",
+    "reset": "Resetting Target",
+    "rebuilt": false,
+    "ble_connected": false,
+    "motion_tests": false,
+    "log": "upload-pid-step.log"
+  }
+}

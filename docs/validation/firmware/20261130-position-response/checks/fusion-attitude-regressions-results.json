@@ -1,0 +1,7 @@
+{
+  "upstream_commit": "e660a6fdbc1663a99855c680be6683fbfc95e840",
+  "cases": 17,
+  "failures": 0,
+  "attitude_sha256": "10ded217681e9346d3e36140aaedaa57c69dbb0f1480008802180ff1b8538bca",
+  "scope": "host numerical scenarios, no physical plant or vehicle validation"
+}

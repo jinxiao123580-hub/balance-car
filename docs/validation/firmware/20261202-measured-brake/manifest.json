@@ -1,0 +1,53 @@
+{
+  "status": "compiled_unflashed_experimental",
+  "created_at": "2026-12-02T10:58:01+08:00",
+  "environment": "pid_step",
+  "profile": 9,
+  "firmware": "20261202C",
+  "base_firmware": "20261202B",
+  "motion": "distance endpoint envelope reserves measured-speed response and excess stopping distance; existing PI and slew retained",
+  "default_speed_display_mm_s": 20,
+  "request_acceleration_display_mm_s2": 40,
+  "nominal_braking_deceleration_display_mm_s2": 40,
+  "nominal_response_reserve_s": 0.3,
+  "planning_assumptions": "not measured physical braking ability or latency",
+  "D_on_load": 1,
+  "other_gains": "unchanged from 20261202B",
+  "artifacts": {
+    "firmware.bin": "fca5195f0547e1ea5f9d595b41ad96d8085f1d03615b2ac17b5de9420a4e693c",
+    "firmware.elf": "7b798d14e109ceadece44f2d56a82969e8015cb16a516832fe3b2b7ad7e0a8bf",
+    "firmware.hex": "58da9e406590f9a0b37019c4efc8e3f6fd2c4b0884e28a1b9958d000ad3a7b8e"
+  },
+  "sources": {
+    "software/firmware/platformio.ini": "08bbfb2b1670e22ae57a96a9fa7c729c8008a3c60d184385d72df02f8d5bfd05",
+    "software/firmware/src/control/cascade.cpp": "bf415a12e8c3218c885a99133551a0b422a041ddbd22eedc335f23ad2886dcdf",
+    "software/firmware/src/control/balance.cpp": "ba30fff371c170fc7688cfdd02860d2a5a344b9a4e7a989191fa07ba7e5ed1be",
+    "software/firmware/src/control/step_pid.h": "bb397031c13c5b3a1aae679f96960b7b523a441a2795fcaa00449669759800de",
+    "software/firmware/src/control/motor.cpp": "9bb463e97ee406e74d7646c7d336c428980b7efab67d419cea561ebcc4186bba",
+    "software/firmware/src/control/speed_est.cpp": "f0fe3007e052c9a5027e89b319e7f070573ec6429bd693d257cd9a129516ea10",
+    "software/firmware/src/control/imu.cpp": "4bb7621e1b8d6976cb0f0980ac96f9107d782a784894fd57ddc14d8212a4dcbc",
+    "software/firmware/src/control/imu.h": "8fb9ace13ab085767b3bc668f6b1017d51baf20590ce2750a3fd1834d57024c4",
+    "software/firmware/src/control/imu_timing.h": "5cc09a1ff1ec5622ecce79f4a9031d86d2123dba9862ad96ac11e25ae622450f",
+    "software/firmware/src/remote/position_jog.cpp": "37ecd0e6ffc8efad44030f09fc3033a3dbc7ff54891cc1b4f81da3a65300d341",
+    "software/firmware/src/remote/position_jog.h": "9df2703f6178a4abb07729c604c4bddc63714b5d914119857e619f3c5ec75a58",
+    "software/firmware/src/remote/remote_control.cpp": "d79fbecc5075c0a7f6ce7a6d808c9e967244711d9f2fe79596cb6e58673ffc6c",
+    "software/firmware/src/panel/cmd.cpp": "70730fb686de6076d4dc29c3392515eddb3a679b4d009feb4b374a757d080ae5",
+    "software/firmware/src/panel/params.cpp": "71fb740549f2e197be0226dbcda45f5310bfddc9fdffe65dfc8b398bfdd2d39a",
+    "software/firmware/src/panel/param_store.h": "67d0b61e77c6cd304abe7009b72a284b86bd74bee8f2f96ff00038558aabdcd9",
+    "software/firmware/src/panel/telemetry.cpp": "7c40820fdc798fc9cbb4d8e48d55a931ffcf702e47a4cb83eb6f11e1c94ada3a",
+    "software/ble-panel/ble_tune_panel.py": "1ffcca2ac7c999bdd948fb43cdd8e8079b6456b9aabd61d4e24bd5844eefb852",
+    "software/firmware/test/run_direct_pid_regressions.py": "6f156e07312df9122ce34590bf45cfdfa37fc5277ee2f69edab7f2a23e951138"
+  },
+  "validation": {
+    "build": "SUCCESS",
+    "ram_bytes": 8368,
+    "flash_bytes": 90164,
+    "control_checks": 74,
+    "encoder_checks": 10,
+    "reference_D5_model_checks": 15,
+    "profile": "PASS",
+    "source_scope": "Only cascade.cpp, cmd.cpp firmware marker and regression script differ from B",
+    "physical": "Not flashed or tested; reference D5 model does not validate D1 hardware or distance braking"
+  },
+  "notes": "docs/validation/MEASURED-BRAKE-20261202.md"
+}

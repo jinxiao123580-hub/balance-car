@@ -50,6 +50,16 @@
 // Encoder1
 // Encoder1（前轮）A/B 相 PA0/PA1：内部上拉，只对 A 相双边沿中断计数（B 相电平判方向），
 //   见 control/motor.cpp encoder1ISR；方向系数 encoder1Direction=+1。
+// 【batch3 板载负载 + 编码器电平待定（证据：batch3_1/PA0_PA1_HARDWARE_ANALYSIS.md）】
+//   批3 核心板（U4=STM32F407VET6）PA0：3V3—R2 1k—PA0，S1(按键) PA0—GND ⇒ 1k 上拉 + 按键下拉；
+//   运行中按下 S1 会把 PA0 直接拉到 GND（3V3 侧由 1k 限流，不是电源短路），但编码器若正输出高，
+//   其输出级会被灌/拉（取决于输出能力，厂商未给 → [缺失]）。
+//   PA1：3V3—R5 1k—D2(LED)—PA1 ⇒ 低电平点亮 LED，约 1mA 级额外负载；高电平 LED 不导通。
+//   编码器供电：SCH 侧 J16.6/J18.6 目前为 **+5V**；STM32 PA0/PA1 为 FT（5V 容忍），但
+//   ST DS8626 Rev12 p117 Table48 脚注5：**VIN > VDD+0.3 时必须关闭内部上/下拉**；当前固件
+//   motor.cpp initEncoders() 对四脚一律 INPUT_PULLUP ⇒ 5V 供电 + 内部上拉不满足该条件。
+//   **待 fixer-sch 的 ENCODER_LEVEL_CONTRACT.md（供电/输出级/GPIO 模式/掉电电平）后按契约改，
+//   本轮不盲改；未拿到契约前 ENC1 只按"有条件可用"对待（不写死不可用、也不承诺可靠）。**
 #define ENCODER1_A_PIN   PA0
 #define ENCODER1_B_PIN   PA1
 
@@ -57,6 +67,57 @@
 // Encoder2（后轮）A/B 相 PB6/PB7：同上，方向系数 encoder2Direction=-1 修正安装/接线反向。
 #define ENCODER2_A_PIN   PB6
 #define ENCODER2_B_PIN   PB7
+
+// ============================================================
+// batch3.1 新板（2026-12-01）：驱动使能 EN + 电源采样 + MCU 型号
+// ============================================================
+// BATCH3_BOARD：0 = 旧板（默认；现有 env 的行为/体积不变，新增代码整段被预处理器剔除）
+//                1 = batch3 新板（env:batch3，board=black_f407ve）
+#ifndef BATCH3_BOARD
+#define BATCH3_BOARD 0
+#endif
+
+#if BATCH3_BOARD
+// ---- 驱动使能 EN（硬件合同见 batch3/EN_HW_CONTRACT.md）----
+// PE2/PE3 → R34/R36 10k → MMBT3904(Q2/Q3) B；E=GND，C=模块 ENN；模块 R2 20k 上拉 ENN 到 +3V3。
+// 极性：GPIO 高 = 三极管导通 = ENN 拉低 = **使能**；GPIO 低/高阻 = 截止 = ENN 高 = **禁能**。
+#define M1_EN_PIN        PE2
+#define M2_EN_PIN        PE3
+const uint16_t BATCH3_ENABLE_DELAY_MS = 300;        // 上电自检等待（给采样/电源稳定）
+const float BATCH3_RECOVER_MAX_TILT_DEG = 20.0f;    // ER 恢复：|pitch-O| 上限
+const float BATCH3_RECOVER_MAX_SPEED = 2.0f;        // ER 恢复：|vehicleSpeed| 上限（count/50ms≈3.7mm/s）
+const uint32_t BATCH3_SAMPLE_FRESH_US = 100000;     // 采样新鲜度 100ms（不得用陈旧健康读数使能）
+const uint16_t PWR_GOOD_SAMPLES_FOR_CHECK = 3;      // 连续有效样本数（V/I 同时有效）
+
+// ---- 电源采样 PA4/PA5（batch3.1：R30=100k / R31=15k）----
+// 电压：VBAT_IN → R30 100k 0.1% → PA4 → R31 15k 0.1% → GND；C40 100nF ⇒ 分压比 115/15 = 7.6666667。
+//       12.6V→1.643V；23.3V(TVS 125°C 钳位)→3.04V；26V→3.39V（**超 3.3V ADC 量程 → 必须判超量程/无效**）。
+// 电流：R32 4mΩ → INA181A2 50V/V（REF 1.65V）→ R33 1k → PA5；0.2V/A；±5A → 0.65…2.65V。
+#define PWR_SENSE_VOLT_PIN   PA4   // ADC1_IN4
+#define PWR_SENSE_CURR_PIN   PA5   // ADC1_IN5
+const uint32_t PWR_SENSE_PERIOD_US = 10000;         // 100Hz
+const float PWR_ADC_VREF             = 3.300f;      // ADC 参考（=VDDA/3V3 标称；比例式）
+const float PWR_ADC_FULL_SCALE       = 4095.0f;
+const uint16_t PWR_ADC_OVERRANGE_RAW  = 4088u;      // ≈3.295V：≥ 此码判超量程/无效（26V 经分压=3.39V）
+const float PWR_VOLT_DIV_RATIO       = 7.6666667f;  // batch3.1：(100+15)/15；旧 6.0 作废
+const float PWR_VOLT_RATIO_MIN       = 7.0f;        // 校准/记录合法窗（旧 6.0 记录必须失效）
+const float PWR_VOLT_RATIO_MAX       = 8.5f;
+const float PWR_CURR_ZERO_VOLT       = 1.650f;      // 标称零点（需已知参考电流法标定）
+const float PWR_CURR_VOLT_PER_AMP    = 0.200f;      // 4mΩ × 50V/V
+const float PWR_VOLT_MIN_VALID       = 6.0f;        // V（3S 电池合理窗；超窗判无效）
+const float PWR_VOLT_MAX_VALID       = 15.0f;       // V
+const float PWR_VOLT_WARN_V          = 10.5f;       // V（仅告警，不锁存）
+const float PWR_VOLT_TRIP_V          = 9.60f;       // V（3S 3.2V/cell，连续确认后锁存）
+const float PWR_CURR_TRIP_A          = 4.50f;       // A（±5A 有效量程内，连续确认后锁存）
+const float PWR_CURR_RANGE_A         = 5.00f;       // A（换算硬限幅）
+const uint16_t PWR_TRIP_CONFIRM_SAMPLES = 5u;       // 100Hz 下 5 样本 = 50ms
+const uint16_t PWR_SAMPLE_INVALID_CONFIRM = 50u;    // 采样无效/超量程连续 500ms → 故障
+const uint16_t PWR_CAL_SAMPLES       = 64u;         // 标定采样次数
+const float PWR_CAL_MAX_REF_A        = 5.0f;        // 已知参考电流上限
+// 编码器无脉冲诊断（仅诊断）：|STEP 命令|≥该值且 500ms 计数不变 → 判编码器缺失
+const float ENCODER_NO_PULSE_CMD_HZ = 500.0f;
+const uint32_t ENCODER_NO_PULSE_MS  = 500u;
+#endif
 
 // ============================================================
 // 蓝牙串口 —— USART3 (PB10=TX / PB11=RX)
@@ -68,6 +129,39 @@
 //   接收在 panel::poll() 每圈轮询（每圈最多 32B），发送走非阻塞环形缓冲。
 #define BT_RX_PIN PB11
 #define BT_TX_PIN PB10
+
+// ============================================================
+// Jetson 有线串口（第二条串口）—— 编译期选择，默认关闭
+// 规格: docs/ros/ROS-INTEGRATION-SPEC.md §5.3 B1 / §5.6 / §6
+// ============================================================
+// 0 = 不启用（默认，保持现有固件行为与体积；整段代码被预处理器剔除）
+// 2 = USART2 PA2(TX)/PA3(RX)（部分车/接线用 PA2/PA3；本固件除本开关外未占用这两个脚）
+// 6 = USART6 PC6(TX)/PC7(RX)（首选：PC6/PC7 为普通排针脚，未与下面任何引脚冲突）
+// 1 = USART1 PA9(TX)/PA10(RX)（备选：部分同类板把 PA9/PA10 接到板载 USB-TTL，需实物确认）
+// 禁止选：UART4(PA0/PA1 与编码器1冲突)、UART5(PC12/PD2 与 SDIO 冲突)。
+// 板级证据（framework-arduinoststm32 的 F407Z(E-G)T_F417Z(E-G)T 变体，即 black_f407zg 用的变体）：
+//   PeripheralPins_BLACK_F407ZX.c: PA_2/PA_3→USART2(AF7)、PC_6/PC_7→USART6(AF8)、PA_9/PA_10→USART1(AF7)；
+//   PC6 的 SDIO 映射在该文件里被注释（无 SDIO 冲突），PA9/PA10 的 USB VBUS/ID 映射同样被注释。
+// 电气：3.3V 电平、115200 8N1；车 TX→Jetson RX、车 RX←Jetson TX、必须共地、不接 VCC。
+// 覆盖方式（不改本文件默认值）：PLATFORMIO_BUILD_FLAGS=-DJETSON_UART=6 或临时 env 的 build_flags。
+#ifndef JETSON_UART
+#define JETSON_UART 0
+#endif
+// Jetson 链路波特率（SPEC §5.3：115200 8N1）。仅 JETSON_UART!=0 时被引用；=0 时不产生任何代码/数据。
+const uint32_t JETSON_BAUD = 115200;
+
+// Jetson 链路的帧模式（编译期；仅 JETSON_UART!=0 时有意义）
+// 0 = D/G 文本帧（默认）：不另组帧，在 telemetry.cpp 的 flushTelemetryTx() 出口**逐字节镜像**
+//     与蓝牙完全相同的 TX 字节流（D 1Hz/74 列、G 4Hz/8 列、命令回显、`?` 回复；行尾也原样不改写），
+//     Jetson 侧现成 R1 桥接包（ros1_ws/src/balance_car_bridge）零代码改动即可用 → 首次走通用这个。
+// 1 = 协议 v1 二进制帧（0xAA 0x55 …，35 B，默认 25Hz，R2 用；见 SPEC §6.3）。
+// 互斥：同一时刻只能一种模式，禁止文本/二进制混流（Jetson 解析器会混乱）；非法值编译期报错。
+#ifndef JETSON_FRAME_MODE
+#define JETSON_FRAME_MODE 0
+#endif
+#if JETSON_FRAME_MODE != 0 && JETSON_FRAME_MODE != 1
+#error "JETSON_FRAME_MODE must be 0 (D/G text mirror) or 1 (protocol v1 binary)"
+#endif
 
 // TMC2209 双板 UART 配置（独立 STEP/DIR 模式 TMC_STANDALONE_STEP_DIR=1 时不编译）
 // ↓↓↓ 以下 TMC2209 UART 代码在 TMC_STANDALONE_STEP_DIR=1（当前值）时整段不编译，因此不影响 Flash/RAM；
@@ -129,26 +223,16 @@ const float REVERSAL_SOFT_LIMIT_SCALE = 0.25f;  // 窗口内限幅×0.25（S=200
 // 速度环测量低通：车体存在 1~2Hz 前后摆动（轮子不打滑，编码器就是真实速度），
 // 速度外环改用低通后的速度，把摆动压掉、9mm/s 级的直流指令仍完整保留。
 // 速度测量一阶低通时间常数（**默认值**；运行时可用面板 `Q <秒>` 覆盖，不持久化）｜ 单位 s ｜
-//   默认 0.15 ｜ 候选 0.08 / 0.15 / 0.25 ｜ 0 = 禁用低通（回到直接透传）。
+//   默认 0.05（2026-11-30：由 0.15 缩短，减少约1Hz摆动处的阻尼相位滞后）；0=禁用。
 //   **2026-11-23 实测振型：60s G 帧主周期 ≈ 1.00s（≈1Hz，过零法 13 周期）**：
 //   τ=0.15 → 转折频率 ≈1.06Hz，正好压在振型上，只有 −3dB / 45° 滞后；
 //   τ=0.25 → −5.7dB / 57° 滞后，**相位滞后更大 → τ≥0.25 有失稳风险**（实测再定）。
 //   速度外环是 100Hz/10ms（不是旧注释的 20Hz）；alpha = dt/(tau+dt) 在 cascade.cpp 里按 tau 动态算。
-const float SPEED_MEAS_TAU_S = 0.15f;
+const float SPEED_MEAS_TAU_S = 0.05f;
 // 运行时覆盖范围 ｜ 单位 s ｜ `Q` 命令把 tau 钳在 [0.02, 1.0]（0 另表示禁用），
 //   防 0/巨值分别造成"无阻尼"或"纯延迟"。
 const float SPEED_MEAS_TAU_MIN_S = 0.02f;
 const float SPEED_MEAS_TAU_MAX_S = 1.0f;
-
-// 2026-11-19 实测：这是稳定边界，不是"越大越有力"。
-// N=2.0 时速度误差一大，外环就反向往死里拽 2°，直接翻车；
-// 收到 0.8° 后：起步 0.96° 被截到 0.8°（仍破粘），反向最大也只 0.8°，拽不翻。
-// 证据：docs/validation/analysis/20261119-MOTION-CONTROL.md（15:32/15:36）
-// 20Hz外环每次更新时，目标倾角修正最多变化的角度。
-// 用来防止目标角在 +/-N 之间瞬间跳变。
-// 目标倾角 slew 限幅 ｜ 单位 deg/次更新 ｜ 0.10；作用对象= speedAngleCorrection 朝 speedAngleLimited 的每拍最大步进。
-//   （注：旧描述与当前实现不符，以代码为准：外环是 100Hz，故 0.10°/拍 = 10°/s；不是 20Hz。）
-const float SPEED_ANGLE_SLEW_DEG_PER_UPDATE = 0.10f;  // 100Hz外环，等效最大10deg/s
 
 // ============================================================
 // 电机
@@ -201,10 +285,12 @@ const float CONTROL_DT = 0.0025f;
 //   折算成位置增量[count]：targetPos += speedCmd*0.2；SP=30 → 6 count/10ms = 600 count/s
 //   （按 1 count/50ms=1.85mm/s 即 ≈55.5mm/s）。读：control::outerLoop（v2 路径）@100Hz。
 const float MOTION_RAMP_DT_RATIO = 0.2f;
-// 位置误差钳位 ｜ 单位 平均编码器 count ｜ 60（≈5.5mm）｜ 只作用于位置环的修正量 trim，
-//   防被大误差一次性拽飞；巡航速度来自前馈 speedCmd，不经过本钳位（总限幅用 MS）。
-//   读：control::outerLoop（v2 位置环）@100Hz。
+// 运动时参考位置最多领先实际位置60count；驻车不截断真实距离、不挪动停车目标。
 const float POS_ERR_CLAMP = 60.0f;
+// 回位参考的规划减速度，单位 (count/50ms)/s；10约等于18.5mm/s²。
+// v[count/50ms]² <= 0.1*a*distance[count]，由v²=2ad及50ms单位换算得到。
+// 这是待实车验证的规划值，不是驱动器的物理保证；不限制速度反馈的制动倾角。
+
 // 输出最小 STEP 频率 ｜ 单位 Hz ｜ 默认 0 = 等效禁用（Phase A 回保守基线；待测速问题定位后实测恢复，
 //   从 30Hz 起逐级加）。静摩擦补偿（仿 kairobyte MIN_SPEED）：电机命令非零就至少给 ±MIN_HZ，
 //   让低速指令变成连续爬行而不是"抖一下就停"。
@@ -346,36 +432,18 @@ const float MAX_IMU_SPEED_DELTA_PER_CYCLE = 0.02f;
 //   读：updateAttitude() 算 accPitch=加速度角-pitchZero，400Hz；calibrateIMU 也会重置它。
 const float PITCH_MOUNT_OFFSET_DEG = 0.0f;
 
-// ===== Pitch 毛刺抑制 =====
-// 400Hz dt=0.0025：车真实单步角位移(倒摆+电机最剧烈)远小于5°/步，
-// 单步突变>5° 判为IMU/卡尔曼毛刺，用上一有效值替代，防止大跳变直接冲进直立PD造成震荡。
-// Pitch 毛刺门限 ｜ 单位 deg（单步 2.5ms 内的变化量）｜ 5.0；超限用 pitchPrev 顶替本拍，
-//   依据：倒摆+电机最剧烈时单步也远小于 5°。读：updateAttitude() @400Hz。
-const float PITCH_GLITCH_DEG = 5.0f;
+// Fusion AHRS: explicit settings, based on upstream Advanced example.
+// Engineering starting values; not yet validated on this vehicle.
+const float ATTITUDE_FUSION_GAIN = 0.5f;
+const float ATTITUDE_FUSION_REJECTION_DEG = 10.0f;
+const float ATTITUDE_FUSION_RECOVERY_S = 5.0f;
 
-// 先用比较保守的一组阈值
-// 加速度模长误差低门限 ｜ 单位 g ｜ 0.04；| |a|-1g |<0.04 → IMU 预测信任=1.0。
-//   读：updateAttitude()（imuSpeedPredictionTrust）与 dynamicR 插值。
+// Existing IMU velocity-prediction trust thresholds only; these do NOT gate
+// Fusion acceleration input. Rejection/recovery belongs to upstream Fusion.
 const float ACC_ERR_LOW = 0.04f;
-
-// 加速度模长误差高门限 ｜ 单位 g ｜ 0.10；达到后信任降到 0.12、dynamicR 插值权重拉满（只信陀螺）。
 const float ACC_ERR_HIGH = 0.10f;
 
-// 方向分歧（innovation）阈值：|accPitch - gyroIntegAngle| 超过该值判为加速度计毛刺，
-// 立即把 dynamicR 拉满、只信陀螺积分。真实运动时 accPitch 与 gyroInt 同步 → 差值小 → 不误伤。
-// 方向分歧门限 ｜ 单位 deg ｜ 20；|accPitch-gyroIntegAngle|>20 判加速计毛刺，dynamicR 立即拉满。
-//   真实运动时两者同步变化 → 差值小，不会误伤。读：updateAttitude() @400Hz。
-const float ACC_INNOV_HIGH = 20.0f;
-
-// 动态测量噪声下限 ｜ 单位 deg² ｜ 0.02（加速度计角度方差）；静止/低速时 accPitch 权重高。
-//   读：updateAttitude() 插值出 dynamicR，updateKalman 用 S=P00+dynamicR。
-const float R_LOW_DYNAMIC = 0.02f;
-
-// 动态测量噪声上限 ｜ 单位 deg² ｜ 1.20；振动/线性加速度时 accPitch 权重最低，防污染角度。
-const float R_HIGH_DYNAMIC = 1.20f;
-
-// 直立增量分频比 ｜ 单位=400Hz 拍数 ｜ 4 → 每 10ms 算一次 100Hz 端点增量，再把该增量均分到 4 个 400Hz 小步执行。
-//   读：updateBalance()。
+// Existing balance output divider; independent of the attitude estimator.
 const uint8_t BALANCE_ACCEL_UPDATE_DIVIDER = 4;  // 400Hz / 4 = 100Hz
 
 // ============================================================
@@ -405,3 +473,11 @@ const uint32_t DIR_SETUP_US = 4;
 // STEP 频率硬上限 ｜ 单位 Hz ｜ 20000；setMotor1/2 用 fminf 夹紧，防超频失步/计算溢出。
 //   换算：1 STEP=1/16 微步=0.0625mm ⇒ 20000Hz≈1250mm/s（实际输出限幅 L=1750Hz≈109mm/s）。
 const float MAX_STEP_HZ = 20000.0f;
+
+// ============================================================
+// CONTROL_SCHEME：控制方案编译期开关（0=现有 cascade 基线；1=Wangshucai 串级迁移）
+// 1 的实现见 control/scheme_wsc.{h,cpp}（严格照搬参考工程，PWM 域运算，输出 ×2.6 换 Hz）
+// ============================================================
+#ifndef CONTROL_SCHEME
+#define CONTROL_SCHEME 0
+#endif

@@ -1,0 +1,8 @@
+test_cutoff_is_preserved_but_not_interpolated_into_a_valid_prefix (test_revalidation_comparison.ComparisonScopeTests.test_cutoff_is_preserved_but_not_interpolated_into_a_valid_prefix) ... ok
+test_off_grid_saved_times_are_rejected_instead_of_silently_rounded (test_revalidation_comparison.ComparisonScopeTests.test_off_grid_saved_times_are_rejected_instead_of_silently_rounded) ... ok
+test_only_shared_saved_samples_are_compared_and_event_timing_is_separate (test_revalidation_comparison.ComparisonScopeTests.test_only_shared_saved_samples_are_compared_and_event_timing_is_separate) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+OK

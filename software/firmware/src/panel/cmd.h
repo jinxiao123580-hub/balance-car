@@ -8,6 +8,10 @@
 //   2) 急停整词：ST（无参数）
 //      —— 同样必须在单字母解析之前拦，否则会被拆成 S+"T" 再被数值守卫静默丢弃；
 //      语义见 panel/cmd.cpp 的 handleEstopCommand()；
+//   3a) batch3 新硬件整词命令（仅 BATCH3_BOARD=1）：PB/PK/PG/VG/PS/PR/ED/ER；
+//       PB=状态、PK< Iref>=已知参考电流标定、PG/VG=增益/分压比、PS/PR=存/复位校准、
+//       ED=手动禁能锁存、ER=显式恢复；语义见 panel/cmd.cpp 的 handleBatch3Command()。
+//   3) 整词命令：SAVE / LOAD / DEF
 //   3) 整词命令：SAVE / LOAD / DEF
 //      —— 同理，否则会被拆成 S+"AVE"、L+"OAD"、D+"EF" 再被数值守卫静默丢弃；
 //   4) '?' 参数回显（PAR + JOGCFG 两行）；'!' 无值=诊断信息（含 SP 超时/ST 计数）；

@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """balance_car_bridge —— 平衡车串口遥测 ROS 1 桥（Melodic，R1）。
 
 包内模块

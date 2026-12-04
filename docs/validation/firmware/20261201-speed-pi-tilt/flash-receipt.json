@@ -1,0 +1,10 @@
+{
+  "status": "flashed_verified_reset",
+  "firmware": "20261201T",
+  "profile": 9,
+  "time": "2026-12-01T20:16:42.696426+08:00",
+  "elf_sha256": "3e3c458a11279747bb000f0668fe3edd9f7b07be49de39a3eb39eab91f2fe3c9",
+  "log": "docs/validation/firmware/20261201-speed-pi-tilt/flash-stlink.log",
+  "rebuilt": false,
+  "motion_tested": false
+}

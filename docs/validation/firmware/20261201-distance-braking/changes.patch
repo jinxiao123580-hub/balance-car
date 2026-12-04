@@ -1,0 +1,157 @@
+--- before/software/firmware/src/control/cascade.cpp
++++ after/software/firmware/src/control/cascade.cpp
+@@ -158,8 +158,7 @@
+ //   量纲：每一项都是 deg；P=speedKp[deg/(count/50ms)]*err[count/50ms]，D=speedKd[deg·s/(count/50ms)]*dot，
+ //   jogLeanOffset 是远控点动倾角（deg，不乘方向系数）。写：outerLoop ｜ 读：限幅、遥测第37列 ｜ 100Hz。
+ float speedAngleUnclamped = 0.0f;
+-// speedAngleLimited：N 限幅后、slew 前的目标角 ｜ 单位 deg，范围 ±MAX_SPEED_ANGLE(0.8) ｜
+-//   写：outerLoop ｜ 读：outerLoop slew 计算、遥测第38列 ｜ 100Hz。
++// speedAngleLimited：N 限幅后的目标角，直接交给直立环；单位deg，100Hz。
+ float speedAngleLimited = 0.0f;
+ // 速度直投积分（治"往一边溜"）：对准 speedError 累积、直接叠到 STEP Hz，不进平衡角。
+ // 只加直投积分不碰速度PI目标角路，前进/转弯(targetForwardSpeed/turnKp)语义保留。
+@@ -168,8 +167,8 @@
+ //   （注：上方“速度直投积分…直接叠到 STEP Hz、不进平衡角”是已删除通道的历史说明，以当前代码为准：
+ //    本积分经 speedIContribution 进入目标角，不再直接叠 STEP。）
+ float speedIntegral = 0.0f;  // 经典速度PI积分累积（纯串级，会进目标角）
+-// speedAngleCorrection：速度环输出、实际叠加到目标倾角的修正量（slew 后）｜ 单位 deg ｜
+-//   写：outerLoop 每 100Hz 朝 speedAngleLimited 最多迈 0.10°；clearSpeedLoopForMotionBypass 清 0 ｜
++// speedAngleCorrection：速度环输出、实际叠加到目标倾角的修正量（N限幅后）｜ 单位 deg ｜
++//   写：outerLoop每100Hz直接采用限幅后的目标角；clearSpeedLoopForMotionBypass清0 ｜
+ //   读：updateAuthority 合成 targetBalanceAngle、remote 运动 seed、遥测第7列 ｜ 100Hz。
+ float speedAngleCorrection = 0.0f;  // 经典速度PI输出的目标倾角修正（叠加到 targetBalanceAngle）
+ // speedErrorPrev：上一拍速度误差（微分用）｜ 单位 count/50ms ｜ 写：outerLoop、故障清零 ｜ 读：outerLoop ｜ 100Hz。
+@@ -250,8 +249,8 @@
+ //   speedCmd[count/50ms]
+ //     └─ rampTargetCount -= speedCmd*0.2   (SP 命令 → 位置斜坡；SP=0 时保持停车目标；
+ //                                          仅运动时夹 vehiclePosition±POS_ERR_CLAMP 防堵转跑远)
+-//          └─ posErr = clamp(rampTargetCount - vehiclePosition, ±POS_ERR_CLAMP)，再扣死区 M
+-//               └─ trim = clamp(X*posErr, ±Y)                 [位置环只修残差，±Y 是修正量限幅]
++//          └─ posErr = rampTargetCount - vehiclePosition，再扣死区 M
++//               └─ trim = -sign(posErr)*min(X*|posErr|, Y, sqrt(0.1*a*|posErr|))
+ //                    └─ velCmd = clamp(speedCmd + trim, ±MS)   [前馈 = 指令速度本身]
+ //                         └─ speedError = velCmd - vehicleSpeed
+ //                              └─ P=speedKp*err, I=speedKi*∫err, D=speedKd*d(err)/dt
+@@ -297,7 +296,7 @@
+       rampTargetCount = targetVehiclePosition;
+     } else if (speedCmd != 0.0f) {
+       rampTargetCount -= speedCmd * MOTION_RAMP_DT_RATIO; // legacy position: backward positive
+-      // 运动时限制参考超前量，防堵转后放开窜车；驻车时只限误差，不移动停车点。
++      // 运动时限制参考超前量，防堵转后放开窜车；驻车时不移动停车点。
+       rampTargetCount = clampf(rampTargetCount,
+                                vehiclePosition - POS_ERR_CLAMP,
+                                vehiclePosition + POS_ERR_CLAMP);
+@@ -309,14 +308,16 @@
+       speedIntegral = 0.0f;  // 同时清速度积分（Lead：SP=0 时积分必须归零，防停车后倒溜）
+     }
+     positionError = rampTargetCount - vehiclePosition; // 遥测与实际位置环共用同一个目标。
+-    // ② 位置环：误差先钳位（防大误差一次性拽飞），再扣死区 M（小误差不进 P，避免死区边缘抖）。
++    // ② 保留真实剩余距离，只扣位置容差M；停车点固定不动。
+     float posErr = rampTargetCount - vehiclePosition;
+-    posErr = clampf(posErr, - POS_ERR_CLAMP, POS_ERR_CLAMP);
+     if (posErr > POSITION_DEADBAND_COUNT) posErr -= POSITION_DEADBAND_COUNT;
+     else if (posErr < - POSITION_DEADBAND_COUNT) posErr += POSITION_DEADBAND_COUNT;
+     else posErr = 0.0f;
+-    // ③ 位置环只修残差：X=.1、M=.1、误差截幅60时，trim受Y=5限制；K=.1对应最多0.5°。
+-    float trim = clampf(-positionKp * posErr, - MAX_POSITION_RETURN_SPEED, MAX_POSITION_RETURN_SPEED);
++    // ③ 按剩余距离提前减速；X保留近目标的比例收敛，Y保留最大回位速度。
++    // 不再把位置误差截成60count，也不对整条倾角限速，以免速度阻尼来不及制动。
++    const float brakingSpeed = sqrtf(0.1f * POSITION_RETURN_DECEL * fabsf(posErr));
++    const float returnLimit = fminf(MAX_POSITION_RETURN_SPEED, brakingSpeed);
++    float trim = clampf(-positionKp * posErr, -returnLimit, returnLimit);
+     // ④ 速度前馈：指令速度本身直接作为目标速度（不经过 Y），位置环只补摩擦/滞后残差。
+     //    稳态 posErr→0（前馈已给足），这就是 lgitrt(velocity_error = v - (requested+pos_correction))
+     //    与 kamilpinas(set_pos = pos + v*0.05) 的同一结构。
+@@ -426,11 +427,7 @@
+     positionSpeedTarget = 0.0f;
+     targetForwardSpeed = 0.0f;
+   } else {
+-  // slew：每 100Hz 拍朝目标最多挪 0.10° ⇒ 最大 10°/s，防目标角阶跃直接砸进直立环。
+-    float speedAngleDelta = desiredSpeedAngle - speedAngleCorrection;
+-    if (speedAngleDelta > SPEED_ANGLE_SLEW_DEG_PER_UPDATE) speedAngleDelta = SPEED_ANGLE_SLEW_DEG_PER_UPDATE;
+-    else if (speedAngleDelta < - SPEED_ANGLE_SLEW_DEG_PER_UPDATE) speedAngleDelta = - SPEED_ANGLE_SLEW_DEG_PER_UPDATE;
+-    speedAngleCorrection += speedAngleDelta;
++    speedAngleCorrection = desiredSpeedAngle;
+   }
+ }
+ 
+--- before/software/firmware/src/control/cascade.h
++++ after/software/firmware/src/control/cascade.h
+@@ -25,7 +25,7 @@
+ 
+ // outerLoop：100Hz 串级外环（无返回）。
+ // v2（X>0.0001）：speedCmd → 位置斜坡 rampTargetCount → 位置环(trim=X*posErr, ±Y)
+-//   → velCmd = speedCmd + trim（前馈）→ clamp ±MS → 速度 PI(K/I/D) → N 限幅 → slew。
++//   → 剩余距离制动包络 → velCmd = speedCmd + trim（前馈）→ clamp ±MS → 速度 PI(K/I/D) → N 限幅。
+ // 速度环输入统一用测量低通后的 vehicleSpeedFiltered（task-13，tau=speedMeasTauS），raw vehicleSpeed 只进遥测。
+ // X=0（旧路径）：velCmd = targetForwardSpeed（= speedCmd，或 remote 位置保持/运动计划给出的值）。
+ // 参数：jogPositionControl/jogAngleControl=远控点动调度标志；motionWasBusy=^ 运动接管标志（真则清 SP）；
+--- before/software/firmware/src/core/cfg.h
++++ after/software/firmware/src/core/cfg.h
+@@ -173,16 +173,6 @@
+ const float SPEED_MEAS_TAU_MIN_S = 0.02f;
+ const float SPEED_MEAS_TAU_MAX_S = 1.0f;
+ 
+-// 2026-11-19 实测：这是稳定边界，不是"越大越有力"。
+-// N=2.0 时速度误差一大，外环就反向往死里拽 2°，直接翻车；
+-// 收到 0.8° 后：起步 0.96° 被截到 0.8°（仍破粘），反向最大也只 0.8°，拽不翻。
+-// 证据：docs/validation/analysis/20261119-MOTION-CONTROL.md（15:32/15:36）
+-// 20Hz外环每次更新时，目标倾角修正最多变化的角度。
+-// 用来防止目标角在 +/-N 之间瞬间跳变。
+-// 目标倾角 slew 限幅 ｜ 单位 deg/次更新 ｜ 0.10；作用对象= speedAngleCorrection 朝 speedAngleLimited 的每拍最大步进。
+-//   （注：旧描述与当前实现不符，以代码为准：外环是 100Hz，故 0.10°/拍 = 10°/s；不是 20Hz。）
+-const float SPEED_ANGLE_SLEW_DEG_PER_UPDATE = 0.10f;  // 100Hz外环，等效最大10deg/s
+-
+ // ============================================================
+ // 电机
+ // ============================================================
+@@ -234,10 +224,12 @@
+ //   折算成位置增量[count]：targetPos += speedCmd*0.2；SP=30 → 6 count/10ms = 600 count/s
+ //   （按 1 count/50ms=1.85mm/s 即 ≈55.5mm/s）。读：control::outerLoop（v2 路径）@100Hz。
+ const float MOTION_RAMP_DT_RATIO = 0.2f;
+-// 位置误差钳位 ｜ 单位 平均编码器 count ｜ 60（≈5.5mm）｜ 只作用于位置环的修正量 trim，
+-//   防被大误差一次性拽飞；巡航速度来自前馈 speedCmd，不经过本钳位（总限幅用 MS）。
+-//   读：control::outerLoop（v2 位置环）@100Hz。
++// 运动时参考位置最多领先实际位置60count；驻车不截断真实距离、不挪动停车目标。
+ const float POS_ERR_CLAMP = 60.0f;
++// 回位参考的规划减速度，单位 (count/50ms)/s；10约等于18.5mm/s²。
++// v[count/50ms]² <= 0.1*a*distance[count]，由v²=2ad及50ms单位换算得到。
++// 这是待实车验证的规划值，不是驱动器的物理保证；不限制速度反馈的制动倾角。
++const float POSITION_RETURN_DECEL = 10.0f;
+ // 输出最小 STEP 频率 ｜ 单位 Hz ｜ 默认 0 = 等效禁用（Phase A 回保守基线；待测速问题定位后实测恢复，
+ //   从 30Hz 起逐级加）。静摩擦补偿（仿 kairobyte MIN_SPEED）：电机命令非零就至少给 ±MIN_HZ，
+ //   让低速指令变成连续爬行而不是"抖一下就停"。
+--- before/software/firmware/src/core/state.h
++++ after/software/firmware/src/core/state.h
+@@ -158,13 +158,13 @@
+ // speedAngleUnclamped：N 限幅前的速度修正角 = dir*(P+I+D)+jogLeanOffset ｜ 单位 deg ｜
+ //   写：outerLoop ｜ 读：outerLoop 限幅、遥测第37列 ｜ 100Hz。
+ extern float speedAngleUnclamped;
+-// speedAngleLimited：N 限幅后、slew 前的目标角 ｜ 单位 deg，范围 ±MAX_SPEED_ANGLE ｜
+-//   写：outerLoop ｜ 读：outerLoop slew、遥测第38列 ｜ 100Hz。
++// speedAngleLimited：N限幅后的目标角 ｜ 单位deg，范围±MAX_SPEED_ANGLE ｜
++//   写：outerLoop ｜ 读：直立目标合成、遥测第38列 ｜ 100Hz。
+ extern float speedAngleLimited;
+ // speedIntegral：速度 I 积分累积 ｜ 单位 (count/50ms)·s ｜ 范围 ±SPEED_INTEGRAL_LIMIT（另有抗饱和判定）｜
+ //   写：outerLoop、故障/运动清零、remote 捕获位置 ｜ 读：outerLoop ｜ 100Hz。
+ extern float speedIntegral;
+-// speedAngleCorrection：速度环输出、实际叠加到目标倾角的修正量（经 0.10°/拍 slew）｜ 单位 deg ｜
++// speedAngleCorrection：速度环输出、实际叠加到目标倾角的修正量（N限幅后）｜ 单位deg ｜
+ //   写：outerLoop、clearSpeedLoopForMotionBypass ｜ 读：updateAuthority、remote 运动 seed、遥测第7列 ｜ 100Hz。
+ extern float speedAngleCorrection;
+ // speedErrorPrev：上一拍速度误差（微分用）｜ 单位 count/50ms ｜ 写：outerLoop、故障清零 ｜
+--- before/software/firmware/src/remote/remote_control.cpp
++++ after/software/firmware/src/remote/remote_control.cpp
+@@ -90,8 +90,10 @@
+   if (!control::positionLoopActive()) {
+     positionLean.update(jogPositionControl ? positionError: 0, jogPositionControl, .01f, jogDirection);
+   }
+-  // ⑤ 速度参考斜率限制：位置环/点动交接时速度请求不能阶跃（3.0 count/50ms per s），防轮子猛冲。
+-  targetForwardSpeed = positionSpeedReference.update(targetForwardSpeed, .01f);
++  // v2由cascade统一生成距离制动参考；这里不再提前慢滤一次（点动前馈也不经过3.0/s斜坡）。
++  if (!control::positionLoopActive()) {
++    targetForwardSpeed = positionSpeedReference.update(targetForwardSpeed, .01f);
++  }
+   jogPos = jogPositionControl;
+   jogAngle = jogAngleControl;
+   return false;

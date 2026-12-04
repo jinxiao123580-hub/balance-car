@@ -1,0 +1,164 @@
+--- before/software/ble-panel/ble_tune_panel.py
++++ after/software/ble-panel/ble_tune_panel.py
+@@ -87,7 +87,7 @@
+ TELEM_COLS = [
+     "ms", "pitch100", "gyro100", "target100",
+     "pitchAccelHzPerSec", "rateAccelHzPerSec", "balanceAccelHzPerSec", "spdAng100", "auth1000",
+-    "spdDirRawHz", "spdDirHz", "posSpdTarget1000", "mixHz", "limitedHz",
++    "motionOffsetHz", "balanceCorrectionHz", "posSpdTarget1000", "mixHz", "limitedHz",
+     "finalHz", "turnHz", "speed1000", "raw1000",
+     "speedAccel1000", "predSpeed1000", "predDelta1000", "spdDirUnclampedHz",
+     "pos100", "posError100", "enc1", "enc2", "m1Hz", "m2Hz", "accPitch100",
+@@ -445,11 +445,11 @@
+         self.turn_enable.setEnabled(False)
+         self.forward_strength = QDoubleSpinBox()
+         self.forward_strength.setDecimals(1)
+-        self.forward_strength.setRange(0.5, 100.0)
++        self.forward_strength.setRange(0.5, 1000.0)
+         self.forward_strength.setSingleStep(0.5)
+         self.forward_strength.setValue(50.0)
+         self.forward_strength.setSuffix(" mm")
+-        self.forward_strength.setToolTip("每次从当前位置移动指定距离；默认50mm，到位后保持终点。单次范围0.5～100mm；轨迹速度约5.6mm/s（约90Hz STEP前馈）。需要FFDIST=1新版固件。")
++        self.forward_strength.setToolTip("每次从当前位置移动指定距离；默认50mm，到位后保持终点。单次范围0.5～1000mm；轨迹速度约5.6mm/s（约90Hz STEP前馈）。需要FFDIST=1新版固件。")
+         self.forward_strength.setEnabled(False)
+         self.forward_button = QPushButton("前进指定距离")
+         self.backward_button = QPushButton("后退指定距离")
+@@ -1069,7 +1069,7 @@
+             self._turn_supported = self._pid_compatible and ("TURN=1" in caps or "TURN=2" in caps)
+             self._motion_closed_loop = "MOTION=3" in caps
+             # 主界面前后使用 SP；旧 ^ 档位通路不再复用。
+-            self._distance_supported = self._pid_compatible and "DIST=1" in caps and "FFDIST=1" in caps and "MAXDIST=100" in caps
++            self._distance_supported = self._pid_compatible and "DIST=1" in caps and "DIRECTSUM=1" in caps and "MAXDIST=1000" in caps
+             self._move_supported = self._distance_supported
+             if self._distance_supported and self._distance_status == "等待定距固件回显":
+                 self._distance_status = "就绪，点击执行指定距离"
+@@ -1084,7 +1084,7 @@
+             saved = next((c.split("=", 1)[1] for c in caps if c.startswith("SAVED=")), "")
+             self._update_saved_state(saved)
+             fw_suffix = f" · FW={self._firmware_tag}"
+-            self.motion_mode_label.setText(("速度前馈定距就绪 · 默认50mm · 到位保持" if self._move_supported
++            self.motion_mode_label.setText(("STEP直接叠加定距就绪 · 默认50mm · 到位保持" if self._move_supported
+                                                  else "需烧录50mm速度前馈版固件，前后按钮暂不可用") + fw_suffix)
+             self.motion_mode_label.setStyleSheet("" if self._move_supported else "color:#c45100;")
+             self.turn_strength.setMaximum(300 if "TURN=2" in caps else 100)
+@@ -1525,7 +1525,7 @@
+         self.turn_left.setEnabled(turn_ready)
+         self.turn_right.setEnabled(turn_ready)
+         if not self._distance_supported:
+-            text = "等待速度前馈固件回显（FFDIST=1，最大100mm）"
++            text = "等待速度前馈固件回显（DIRECTSUM=1，最大1000mm）"
+         elif not self._forward_ready():
+             text = "需实时遥测且位置环开启（X>0）"
+         else:
+--- before/software/firmware/src/control/balance.cpp
++++ after/software/firmware/src/control/balance.cpp
+@@ -64,8 +64,8 @@
+   balanceAccelRawOutput = wheelController.rawAcceleration;       // m/s²
+   balanceAccelLimitedOutput = wheelController.acceleration;      // m/s²
+   balanceAccelEffectiveLimit = MAX_WHEEL_ACCEL_MPS2;              // m/s²
+-  integratedMotorSpeedCommand = velocity/metresPerStep;           // Hz (diagnostic mirror)
+-  finalBalanceOutput = mixedBalanceOutput = limitedBalanceOutput = lastFinalBalanceOutput = integratedMotorSpeedCommand;
++  integratedMotorSpeedCommand = wheelController.velocity/metresPerStep; // balance correction Hz
++  finalBalanceOutput = mixedBalanceOutput = limitedBalanceOutput = lastFinalBalanceOutput = velocity/metresPerStep;
+ }
+ 
+ void clearOutputDiagnostics() {
+--- before/software/firmware/src/control/cascade.cpp
++++ after/software/firmware/src/control/cascade.cpp
+@@ -42,7 +42,6 @@
+ bool positionLoopActive() { return positionKp > 0.0001f; }
+ 
+ void outerLoop(bool jogPositionControl, float manualSpeed) {
+-  motionFeedforwardSpeed=jogPositionControl ? targetForwardSpeed : 0;
+   if (speedCmd!=0 && (uint32_t)(millis()-lastSpeedCmdMs)>=SP_CMD_TIMEOUT_MS) {
+     speedCmd=0;
+     clearMotionIntegrator();
+@@ -72,6 +71,9 @@
+     positionError=0;
+     targetForwardSpeed=clampf(requested,-MAX_TARGET_FORWARD_SPEED,MAX_TARGET_FORWARD_SPEED);
+   }
++  if(jogPositionControl)targetForwardSpeed=clampf(targetForwardSpeed,-3.0f,3.0f);
++  // Keep the direct motion offset while a position error remains, even after the reference stops.
++  motionFeedforwardSpeed=jogPositionControl ? targetForwardSpeed : 0;
+   positionSpeedTarget=targetForwardSpeed;
+   telemetrySpeedSnapshot100Hz=vehicleSpeed;
+   vehicleSpeedFiltered=-vehicleSpeed; // diagnostic alias, no second velocity filter
+--- before/software/firmware/src/control/step_pid.h
++++ after/software/firmware/src/control/step_pid.h
+@@ -6,10 +6,9 @@
+ // Positive position, pitch and STEP command use this vehicle's backward direction.
+ namespace control {
+ struct StepPid {
+-  float velocity = 0;  // sole wheel-command integrator, m/s
++  float velocity = 0;  // balance correction integrator only, m/s
+   float pitchTerm = 0, rateTerm = 0, velocityTerm = 0;
+   float rawAcceleration = 0, acceleration = 0;
+-  float previousFeedforward = 0; // velocity feedforward memory, not another integrator
+ 
+   static float bounded(float x, float limit) {
+     return std::fmax(-limit, std::fmin(x, limit));
+@@ -32,14 +31,11 @@
+     // Positive velocity feedback matches the chosen inverted-pendulum coordinates:
+     // braking first moves the wheels under the centre of mass.
+     velocityTerm = kv * (measuredMps - requestedMps);
+-    // Increment the same wheel command by the trajectory's change in feedforward.
+-    // Constant feedforward is added once, never accumulated every tick.
+-    const float feedforwardAcceleration=(feedforwardMps-previousFeedforward)/dt;
+-    previousFeedforward=feedforwardMps;
+-    rawAcceleration = pitchTerm + rateTerm + velocityTerm + feedforwardAcceleration;
++    rawAcceleration = pitchTerm + rateTerm + velocityTerm;
+     acceleration = bounded(rawAcceleration, maxAcceleration);
+-    velocity = bounded(velocity + acceleration * dt, maxVelocity);
+-    return velocity;
++    const float output = bounded(velocity + acceleration * dt + feedforwardMps, maxVelocity);
++    velocity = output - feedforwardMps; // anti-windup follows the actual total-output limit
++    return output; // final sum every tick; feedforward never enters the correction integral
+   }
+ };
+ }  // namespace control
+--- before/software/firmware/src/panel/cmd.cpp
++++ after/software/firmware/src/panel/cmd.cpp
+@@ -87,7 +87,7 @@
+   uint8_t vlen = len;
+   while (vlen > 0 && (cmd[vlen - 1] == ' ' || cmd[vlen - 1] == '\r' || cmd[vlen - 1] == '\n')) vlen--;
+   if (key == '?') {
+-    reply.print("PAR: CTRL=PID_STEP PROFILE=8 TURN=2 MOVE=6 MOTION=3 DIST=1 FFDIST=1 MAXDIST=100 FW=20261201F");
++    reply.print("PAR: CTRL=PID_STEP PROFILE=8 TURN=2 MOVE=6 MOTION=3 DIST=1 FFDIST=1 DIRECTSUM=1 MAXDIST=1000 FW=20261201S");
+     const char keys[]="PDOLSKXYMTU";
+     const float values[]={balanceKp,balanceKd,balanceAngleOffset,BALANCE_OUTPUT_LIMIT_HZ,
+       MAX_WHEEL_ACCEL_MPS2,speedKp,positionKp,MAX_POSITION_RETURN_SPEED,POSITION_DEADBAND_COUNT,turnKp,turnKd};
+--- before/software/firmware/src/panel/telemetry.cpp
++++ after/software/firmware/src/panel/telemetry.cpp
+@@ -270,8 +270,8 @@
+   (int) balanceOutput, // 6  直立PD合计 Hz
+   (int)(speedAngleCorrection * 100.0f), // 7  速度目标角修正 *100
+   (int)(outerLoopAuthority * 1000.0f), // 8  外环权限 *1000
+-  (int) 0, // 9  直接制动通道已删除（SPEC §5），列位保留填 0
+-  (int) 0, // 10 直接制动通道已删除（SPEC §5），列位保留填 0
++  (int)(-motionFeedforwardSpeed * 29.62962963f), // 9 explicit movement offset, Hz
++  (int) integratedMotorSpeedCommand, // 10 balance correction, Hz
+   (int)(positionSpeedTarget * 1000.0f), // 11 位置环生成的目标速度 *1000
+   (int) mixedBalanceOutput, // 12 直立+直接制动，限幅前 Hz
+   (int) limitedBalanceOutput, // 13 总输出限幅后、slew前 Hz
+--- before/software/firmware/src/remote/position_jog.h
++++ after/software/firmware/src/remote/position_jog.h
+@@ -47,7 +47,7 @@
+ struct PositionJog {
+     static constexpr uint32_t JOG_HEARTBEAT_TIMEOUT_MS = 1000;
+     static constexpr uint32_t JOG_TIMEOUT_MS = 15000;
+-    static constexpr float MAX_DISTANCE_COUNT = 1080.0f; // 100mm; 50mm = 540count
++    static constexpr float MAX_DISTANCE_COUNT = 10800.0f; // 1000mm; 50mm = 540count
+     enum Reason {NONE=0,RUNNING=1,ARRIVED=2,STOP=3,LINK_LOST=4,SOURCE_CHANGED=5,FAULT=6,TIMEOUT=7};
+     bool active=false,seen=false;
+     uint32_t sequence=0,started=0,lastHeartbeat=0;
+@@ -83,9 +83,7 @@
+         if(uint32_t(now-started)>timeoutMs){cancel(TIMEOUT);return;}
+         float remaining=goal-reference;
+         float direction=remaining>=0 ? 1.0f : -1.0f;
+-        float leadRoom=std::fmax(0.0f,50.0f-direction*(reference-position));
+-        float leadCap=std::fmin(.3f*leadRoom,std::sqrt(.3f*leadRoom));
+-        float wanted=direction*std::fmin(3.0f,std::fmin(.08f*std::fabs(remaining),leadCap));
++        float wanted=direction*std::fmin(3.0f,.08f*std::fabs(remaining));
+         float oldSpeed=referenceSpeed;
+         referenceSpeed += ManualTurnControl::clamp(wanted-referenceSpeed,-3.0f*dt,3.0f*dt);
+         reference += .5f*(oldSpeed+referenceSpeed)*20.0f*dt;

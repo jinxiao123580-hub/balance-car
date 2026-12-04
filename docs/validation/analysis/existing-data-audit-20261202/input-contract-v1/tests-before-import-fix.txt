@@ -1,0 +1,23 @@
+test_input_contract (unittest.loader._FailedTest.test_input_contract) ... ERROR
+
+======================================================================
+ERROR: test_input_contract (unittest.loader._FailedTest.test_input_contract)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_input_contract
+Traceback (most recent call last):
+  File "C:\Users\10905\miniconda3\Lib\unittest\loader.py", line 426, in _find_test_path
+    module = self._get_module_from_name(name)
+  File "C:\Users\10905\miniconda3\Lib\unittest\loader.py", line 367, in _get_module_from_name
+    __import__(name)
+    ~~~~~~~~~~^^^^^^
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\test_input_contract.py", line 7, in <module>
+    from shadow import Shadow
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\shadow.py", line 7, in <module>
+    from bounded_pitch import BoundedPitch
+ModuleNotFoundError: No module named 'bounded_pitch'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+FAILED (errors=1)

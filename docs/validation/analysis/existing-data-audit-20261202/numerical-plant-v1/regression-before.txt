@@ -1,0 +1,23 @@
+test_frozen_old_runtime_still_reproduces_float_wrapper_leak (test_physical_numeric_boundary.NumericBoundaryTests.test_frozen_old_runtime_still_reproduces_float_wrapper_leak) ... ok
+test_physical_state_is_plain_float_while_firmware_outputs_keep_native_precision (test_physical_numeric_boundary.NumericBoundaryTests.test_physical_state_is_plain_float_while_firmware_outputs_keep_native_precision) ... FAIL
+
+======================================================================
+FAIL: test_physical_state_is_plain_float_while_firmware_outputs_keep_native_precision (test_physical_numeric_boundary.NumericBoundaryTests.test_physical_state_is_plain_float_while_firmware_outputs_keep_native_precision)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\test_physical_numeric_boundary.py", line 30, in test_physical_state_is_plain_float_while_firmware_outputs_keep_native_precision
+    subject.simulate_full(dict(mode='turn',duration_s=2,initial_pitch_deg=0,params={'P':80,'D':5},
+    ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        velocity_feedback='firmware_fusion_and_encoder1_lpf',step_distance_scale=1.1),PRIOR)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\full_simulation.py", line 142, in simulate_full
+    state=advance(state,previous_command,prior,tau,damping,dt)
+  File "D:\AI项目总库\02_机器人与机械工程\PlatformIO项目\pinghengche\balance-car-showcase\software\live-simulation\test_physical_numeric_boundary.py", line 25, in physical
+    self.assertIs(type(command),float)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+AssertionError: <class 'firmware_estimators.F'> is not <class 'float'>
+
+----------------------------------------------------------------------
+Ran 2 tests in 1.494s
+
+FAILED (failures=1)

@@ -1,0 +1,10 @@
+{
+  "before": {
+    "exit_code": 9,
+    "source_sha256": "0b51752228bae1dc0c63aa52a9caeaf0b2b1535ae6a0d3fca3eeb1de5afb0e17"
+  },
+  "current": {
+    "exit_code": 0,
+    "source_sha256": "ed29701ddcfbd0273bd5ffd3202af93ccc7b3bc6d8ce4fd53b199ab81a68867a"
+  }
+}
